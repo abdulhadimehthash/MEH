@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Copy,
@@ -12,43 +13,55 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import {
-  AddPasswordModal,
   PASSWORD_CATEGORIES,
   type PasswordCategory,
 } from '@/components/AddPasswordModal';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SwipeToDeleteCard } from '@/components/SwipeToDeleteCard';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/ToastProvider';
+import {
+  readCache,
+  writeCache,
+  type CachedPasswordEntry,
+} from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
 
-interface PasswordEntry {
-  id: string;
-  category: PasswordCategory;
-  title: string;
-  username: string;
-  password: string;
-  created_at: string;
-}
+const AddPasswordModal = dynamic(
+  () => import('@/components/AddPasswordModal').then((m) => m.AddPasswordModal),
+  { ssr: false }
+);
+
+const ConfirmDialog = dynamic(
+  () => import('@/components/ConfirmDialog').then((m) => m.ConfirmDialog),
+  { ssr: false }
+);
 
 export default function PasswordsPage() {
   const { user, session } = useAuth();
   const { showToast } = useToast();
 
-  const [selectedCategory, setSelectedCategory] = useState<PasswordCategory>('personal');
-  const [entries, setEntries] = useState<PasswordEntry[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCache = readCache<CachedPasswordEntry[]>('passwords');
+  const [selectedCategory, setSelectedCategory] =
+    useState<PasswordCategory>('personal');
+  const [entries, setEntries] = useState<CachedPasswordEntry[]>(
+    initialCache ?? []
+  );
+  const [loading, setLoading] = useState(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
 
   const [addOpen, setAddOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<PasswordEntry | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CachedPasswordEntry | null>(
+    null
+  );
   const [deleting, setDeleting] = useState(false);
 
   const loadPasswords = useCallback(async () => {
     if (!session) return;
-    setLoading(true);
+    if (!readCache<CachedPasswordEntry[]>('passwords')) {
+      setLoading(true);
+    }
     setErrorMsg(null);
 
     try {
@@ -56,12 +69,19 @@ export default function PasswordsPage() {
       const { data, error } = await supabase
         .from('passwords')
         .select('id, category, title, username, password, created_at')
-        .order('created_at', { ascending: false });
+        .order('created_at', { ascending: false })
+        .limit(100);
 
       if (error) throw new Error(error.message);
-      setEntries((data ?? []) as PasswordEntry[]);
+      const nextEntries = (data ?? []) as CachedPasswordEntry[];
+      setEntries(nextEntries);
+      writeCache('passwords', nextEntries);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load passwords.');
+      if (!readCache<CachedPasswordEntry[]>('passwords')) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Failed to load passwords.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -108,6 +128,13 @@ export default function PasswordsPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     const target = deleteTarget;
+    const previousEntries = entries;
+
+    // Optimistic removal
+    const nextEntries = entries.filter((item) => item.id !== target.id);
+    setEntries(nextEntries);
+    writeCache('passwords', nextEntries);
+    setDeleteTarget(null);
 
     try {
       const supabase = getSupabaseClient();
@@ -117,11 +144,10 @@ export default function PasswordsPage() {
         .eq('id', target.id);
 
       if (error) throw new Error(error.message);
-
-      setEntries((prev) => prev.filter((item) => item.id !== target.id));
-      setDeleteTarget(null);
       showToast('Deleted', { variant: 'success' });
     } catch (err) {
+      setEntries(previousEntries);
+      writeCache('passwords', previousEntries);
       showToast(err instanceof Error ? err.message : 'Delete failed', {
         variant: 'error',
       });
@@ -137,7 +163,7 @@ export default function PasswordsPage() {
       onAdd={() => setAddOpen(true)}
     >
       <div className="space-y-4">
-        {/* Category tabs + Search box inside a black card */}
+        {/* Category tabs + Search box inside a dark card */}
         <div className="space-y-3 rounded-2xl border border-card-border bg-card p-4 text-on-card shadow-lg">
           <div
             role="tablist"
@@ -155,8 +181,8 @@ export default function PasswordsPage() {
                   onClick={() => setSelectedCategory(cat.id)}
                   className={`rounded-xl px-4 py-2.5 text-sm font-semibold transition ${
                     active
-                      ? 'bg-accent text-on-silver'
-                      : 'border border-card-border bg-card-hover text-muted hover:text-on-card'
+                      ? 'bg-accent text-on-lime'
+                      : 'border border-card-border bg-raised text-muted hover:text-on-card'
                   }`}
                 >
                   {cat.label}
@@ -178,7 +204,7 @@ export default function PasswordsPage() {
                 PASSWORD_CATEGORIES.find((c) => c.id === selectedCategory)?.label ?? ''
               }…`}
               aria-label="Search passwords in selected category"
-              className="w-full rounded-xl border border-card-border bg-card-hover py-2.5 pl-10 pr-4 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none"
+              className="w-full rounded-xl border border-card-border bg-raised py-2.5 pl-10 pr-4 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none"
             />
           </div>
         </div>
@@ -199,7 +225,7 @@ export default function PasswordsPage() {
             <button
               type="button"
               onClick={() => void loadPasswords()}
-              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>Retry</span>
@@ -207,7 +233,7 @@ export default function PasswordsPage() {
           </div>
         ) : filteredEntries.length === 0 ? (
           <div className="flex flex-col items-center justify-center rounded-2xl border border-card-border bg-card px-6 py-16 text-center text-on-card shadow-lg">
-            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-accent">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-raised text-accent">
               <KeyRound className="h-7 w-7" aria-hidden="true" />
             </div>
             <h2 className="text-base font-semibold text-on-card">
@@ -224,7 +250,7 @@ export default function PasswordsPage() {
               <button
                 type="button"
                 onClick={() => setAddOpen(true)}
-                className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90"
+                className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
               >
                 Add entry
               </button>
@@ -265,12 +291,12 @@ export default function PasswordsPage() {
                         type="button"
                         onClick={() => toggleReveal(entry.id)}
                         aria-label={revealed ? `Hide password for ${entry.title}` : `Show password for ${entry.title}`}
-                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-on-card transition hover:border-accent/50"
                       >
                         {revealed ? (
-                          <EyeOff className="h-4 w-4" aria-hidden="true" />
+                          <EyeOff className="h-4 w-4 text-accent" aria-hidden="true" />
                         ) : (
-                          <Eye className="h-4 w-4" aria-hidden="true" />
+                          <Eye className="h-4 w-4 text-accent" aria-hidden="true" />
                         )}
                       </button>
 
@@ -278,16 +304,16 @@ export default function PasswordsPage() {
                         type="button"
                         onClick={() => void copyText(entry.password)}
                         aria-label={`Copy password for ${entry.title}`}
-                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40"
+                        className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-on-card transition hover:border-accent/50"
                       >
-                        <Copy className="h-4 w-4" aria-hidden="true" />
+                        <Copy className="h-4 w-4 text-accent" aria-hidden="true" />
                       </button>
 
                       <button
                         type="button"
                         onClick={() => setDeleteTarget(entry)}
                         aria-label={`Delete ${entry.title}`}
-                        className="hidden h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-card-hover text-muted opacity-0 transition hover:border-danger/50 hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 md:flex"
+                        className="hidden h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-muted opacity-0 transition hover:border-danger/50 hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 md:flex"
                       >
                         <Trash2 className="h-4 w-4" aria-hidden="true" />
                       </button>
@@ -300,7 +326,7 @@ export default function PasswordsPage() {
         )}
       </div>
 
-      {user && (
+      {user && addOpen && (
         <AddPasswordModal
           open={addOpen}
           userId={user.id}
@@ -313,14 +339,16 @@ export default function PasswordsPage() {
         />
       )}
 
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Delete entry?"
-        message={`"${deleteTarget?.title ?? ''}" will be permanently deleted.`}
-        loading={deleting}
-        onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteTarget(null)}
-      />
+      {deleteTarget && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          title="Delete entry?"
+          message={`"${deleteTarget?.title ?? ''}" will be permanently deleted.`}
+          loading={deleting}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </AppShell>
   );
 }

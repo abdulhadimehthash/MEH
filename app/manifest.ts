@@ -1,5 +1,7 @@
 import type { MetadataRoute } from 'next';
 
+export const dynamic = 'force-static';
+
 export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'MEH',
@@ -7,8 +9,8 @@ export default function manifest(): MetadataRoute.Manifest {
     description: 'Private personal manager for documents and passwords.',
     start_url: '/',
     display: 'standalone',
-    background_color: '#C9CCD1',
-    theme_color: '#0E0E11',
+    background_color: '#0E0E14',
+    theme_color: '#D8F878',
     orientation: 'portrait-primary',
     icons: [
       {

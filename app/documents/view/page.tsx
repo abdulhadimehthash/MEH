@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -13,23 +14,34 @@ import {
   X,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
-import {
-  FullscreenPhotoViewer,
-  type ViewerPhoto,
-} from '@/components/FullscreenPhotoViewer';
+import type { ViewerPhoto } from '@/components/FullscreenPhotoViewer';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/ToastProvider';
-import { compressImage } from '@/lib/image';
+import { getCachedSignedUrls } from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
+
+const FullscreenPhotoViewer = dynamic(
+  () =>
+    import('@/components/FullscreenPhotoViewer').then(
+      (m) => m.FullscreenPhotoViewer
+    ),
+  { ssr: false }
+);
+
+const ConfirmDialog = dynamic(
+  () => import('@/components/ConfirmDialog').then((m) => m.ConfirmDialog),
+  { ssr: false }
+);
 
 const MAX_PHOTOS = 5;
 
 interface PhotoItem {
   id: string;
   storagePath: string;
+  thumbPath: string | null;
   position: number;
-  url: string;
+  thumbUrl: string;
+  fullUrl: string;
 }
 
 interface DocumentDetail {
@@ -38,13 +50,13 @@ interface DocumentDetail {
   createdAt: string;
 }
 
-export default function DocumentDetailPage() {
-  const params = useParams<{ id: string }>();
+function DocumentDetailContent() {
+  const searchParams = useSearchParams();
   const router = useRouter();
   const { user, session } = useAuth();
   const { showToast } = useToast();
 
-  const documentId = params.id;
+  const documentId = searchParams.get('id') ?? '';
 
   const [doc, setDoc] = useState<DocumentDetail | null>(null);
   const [photos, setPhotos] = useState<PhotoItem[]>([]);
@@ -68,65 +80,64 @@ export default function DocumentDetailPage() {
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
   const loadDetail = useCallback(async () => {
-    if (!session || !documentId) return;
+    if (!session) return;
+    if (!documentId) {
+      setErrorMsg('Missing document ID.');
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setErrorMsg(null);
 
     try {
       const supabase = getSupabaseClient();
-      const { data: docData, error: docError } = await supabase
-        .from('documents')
-        .select('id, name, created_at')
-        .eq('id', documentId)
-        .single();
-
-      if (docError || !docData) {
-        throw new Error(docError?.message || 'Document not found');
-      }
-
-      const { data: photoRows, error: photoError } = await supabase
-        .from('document_photos')
-        .select('id, storage_path, position')
-        .eq('document_id', documentId)
-        .order('position', { ascending: true });
-
-      if (photoError) {
-        throw new Error(photoError.message);
-      }
-
-      const rows = photoRows ?? [];
-      const paths = rows.map((r) => r.storage_path as string);
-      const urlMap = new Map<string, string>();
-
-      if (paths.length > 0) {
-        const { data: signedData, error: signedError } = await supabase.storage
+      const [docRes, photoRes] = await Promise.all([
+        supabase
           .from('documents')
-          .createSignedUrls(paths, 900);
+          .select('id, name, created_at')
+          .eq('id', documentId)
+          .single(),
+        supabase
+          .from('document_photos')
+          .select('id, storage_path, thumb_path, position')
+          .eq('document_id', documentId)
+          .order('position', { ascending: true }),
+      ]);
 
-        if (signedError) {
-          throw new Error(signedError.message);
-        }
-
-        for (const entry of signedData ?? []) {
-          if (entry.path && entry.signedUrl) {
-            urlMap.set(entry.path, entry.signedUrl);
-          }
-        }
+      if (docRes.error || !docRes.data) {
+        throw new Error(docRes.error?.message || 'Document not found');
       }
+
+      if (photoRes.error) {
+        throw new Error(photoRes.error.message);
+      }
+
+      const rows = photoRes.data ?? [];
+      const thumbPaths = rows.map(
+        (r) => (r.thumb_path as string | null) || (r.storage_path as string)
+      );
+      const urlMap = await getCachedSignedUrls(thumbPaths);
 
       setDoc({
-        id: docData.id as string,
-        name: docData.name as string,
-        createdAt: docData.created_at as string,
+        id: docRes.data.id as string,
+        name: docRes.data.name as string,
+        createdAt: docRes.data.created_at as string,
       });
-      setNameDraft(docData.name as string);
+      setNameDraft(docRes.data.name as string);
       setPhotos(
-        rows.map((r) => ({
-          id: r.id as string,
-          storagePath: r.storage_path as string,
-          position: r.position as number,
-          url: urlMap.get(r.storage_path as string) ?? '',
-        }))
+        rows.map((r) => {
+          const thumbKey =
+            (r.thumb_path as string | null) || (r.storage_path as string);
+          return {
+            id: r.id as string,
+            storagePath: r.storage_path as string,
+            thumbPath: (r.thumb_path as string | null) ?? null,
+            position: r.position as number,
+            thumbUrl: urlMap.get(thumbKey) ?? '',
+            fullUrl: r.thumb_path ? '' : urlMap.get(thumbKey) ?? '',
+          };
+        })
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load document.');
@@ -139,12 +150,36 @@ export default function DocumentDetailPage() {
     void loadDetail();
   }, [loadDetail]);
 
+  const handleOpenViewer = async (idx: number) => {
+    setViewerIndex(idx);
+    setViewerOpen(true);
+
+    // Fetch full-resolution signed URLs only when opening the fullscreen viewer
+    const missingFullPaths = photos
+      .filter((p) => !p.fullUrl)
+      .map((p) => p.storagePath);
+
+    if (missingFullPaths.length > 0) {
+      const fullUrlMap = await getCachedSignedUrls(missingFullPaths);
+      setPhotos((prev) =>
+        prev.map((p) => ({
+          ...p,
+          fullUrl: p.fullUrl || fullUrlMap.get(p.storagePath) || p.thumbUrl,
+        }))
+      );
+    }
+  };
+
   const handleRename = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = nameDraft.trim();
     if (!trimmed || !doc) return;
 
+    const previousName = doc.name;
+    setDoc((prev) => (prev ? { ...prev, name: trimmed } : prev));
+    setEditingName(false);
     setSavingName(true);
+
     try {
       const supabase = getSupabaseClient();
       const { error } = await supabase
@@ -153,11 +188,9 @@ export default function DocumentDetailPage() {
         .eq('id', doc.id);
 
       if (error) throw new Error(error.message);
-
-      setDoc((prev) => (prev ? { ...prev, name: trimmed } : prev));
-      setEditingName(false);
       showToast('Document renamed', { variant: 'success' });
     } catch (err) {
+      setDoc((prev) => (prev ? { ...prev, name: previousName } : prev));
       showToast(err instanceof Error ? err.message : 'Rename failed', {
         variant: 'error',
       });
@@ -187,7 +220,10 @@ export default function DocumentDetailPage() {
     setUploading(true);
 
     try {
-      const supabase = getSupabaseClient();
+      const [{ compressImage }, supabase] = await Promise.all([
+        import('@/lib/image'),
+        Promise.resolve(getSupabaseClient()),
+      ]);
       const maxPos = photos.reduce((max, p) => Math.max(max, p.position), -1);
 
       for (let i = 0; i < toUpload.length; i++) {
@@ -195,20 +231,29 @@ export default function DocumentDetailPage() {
         const compressed = await compressImage(toUpload[i]);
         URL.revokeObjectURL(compressed.previewUrl);
 
-        const storagePath = `${user.id}/${doc.id}/${crypto.randomUUID()}.jpg`;
-        const { error: uploadError } = await supabase.storage
-          .from('documents')
-          .upload(storagePath, compressed.blob, {
+        const fileUuid = crypto.randomUUID();
+        const storagePath = `${user.id}/${doc.id}/${fileUuid}.jpg`;
+        const thumbPath = `${user.id}/${doc.id}/${fileUuid}_thumb.jpg`;
+
+        const [fullUpload, thumbUpload] = await Promise.all([
+          supabase.storage.from('documents').upload(storagePath, compressed.fullBlob, {
             contentType: 'image/jpeg',
             upsert: false,
-          });
+          }),
+          supabase.storage.from('documents').upload(thumbPath, compressed.thumbBlob, {
+            contentType: 'image/jpeg',
+            upsert: false,
+          }),
+        ]);
 
-        if (uploadError) throw new Error(uploadError.message);
+        if (fullUpload.error) throw new Error(fullUpload.error.message);
+        if (thumbUpload.error) throw new Error(thumbUpload.error.message);
 
         const { error: dbError } = await supabase.from('document_photos').insert({
           document_id: doc.id,
           user_id: user.id,
           storage_path: storagePath,
+          thumb_path: thumbPath,
           position: maxPos + 1 + i,
         });
 
@@ -233,12 +278,20 @@ export default function DocumentDetailPage() {
     if (!photoToDelete) return;
     setDeletingPhoto(true);
     const target = photoToDelete;
+    const prevPhotos = photos;
+
+    // Optimistic delete
+    setPhotos((prev) => prev.filter((p) => p.id !== target.id));
+    setPhotoToDelete(null);
 
     try {
       const supabase = getSupabaseClient();
+      const pathsToRemove = [target.storagePath];
+      if (target.thumbPath) pathsToRemove.push(target.thumbPath);
+
       const { error: storageError } = await supabase.storage
         .from('documents')
-        .remove([target.storagePath]);
+        .remove(pathsToRemove);
 
       if (storageError) throw new Error(storageError.message);
 
@@ -249,10 +302,9 @@ export default function DocumentDetailPage() {
 
       if (dbError) throw new Error(dbError.message);
 
-      setPhotos((prev) => prev.filter((p) => p.id !== target.id));
-      setPhotoToDelete(null);
       showToast('Photo deleted', { variant: 'success' });
     } catch (err) {
+      setPhotos(prevPhotos);
       showToast(err instanceof Error ? err.message : 'Failed to delete photo', {
         variant: 'error',
       });
@@ -263,18 +315,18 @@ export default function DocumentDetailPage() {
 
   const viewerPhotos: ViewerPhoto[] = photos.map((p) => ({
     id: p.id,
-    url: p.url,
+    url: p.fullUrl || p.thumbUrl,
   }));
 
   return (
     <AppShell title={doc?.name ?? 'Document'}>
       <div className="space-y-4">
-        {/* Back + Rename + Add photos bar inside a black card */}
+        {/* Back + Rename + Add photos bar inside a dark card */}
         <div className="rounded-2xl border border-card-border bg-card p-4 text-on-card shadow-lg">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <Link
               href="/documents"
-              className="inline-flex items-center gap-2 rounded-xl border border-card-border bg-card-hover px-3.5 py-2 text-sm font-medium text-on-card transition hover:border-accent/40"
+              className="inline-flex items-center gap-2 rounded-xl border border-card-border bg-raised px-3.5 py-2 text-sm font-medium text-on-card transition hover:border-accent/50"
             >
               <ArrowLeft className="h-4 w-4" aria-hidden="true" />
               <span>Back</span>
@@ -282,7 +334,7 @@ export default function DocumentDetailPage() {
 
             {doc && (
               <div className="flex items-center gap-2">
-                <span className="rounded-xl border border-card-border bg-card-hover px-3 py-2 text-xs font-medium text-muted">
+                <span className="rounded-xl border border-card-border bg-raised px-3 py-2 text-xs font-medium text-muted">
                   {photos.length}/{MAX_PHOTOS} photos
                 </span>
                 {!editingName && (
@@ -292,9 +344,9 @@ export default function DocumentDetailPage() {
                       setNameDraft(doc.name);
                       setEditingName(true);
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-card-border bg-card-hover px-3.5 py-2 text-sm font-medium text-on-card transition hover:border-accent/40"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-card-border bg-raised px-3.5 py-2 text-sm font-medium text-on-card transition hover:border-accent/50"
                   >
-                    <Pencil className="h-4 w-4" aria-hidden="true" />
+                    <Pencil className="h-4 w-4 text-accent" aria-hidden="true" />
                     <span>Rename</span>
                   </button>
                 )}
@@ -312,13 +364,13 @@ export default function DocumentDetailPage() {
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
                 aria-label="Document name"
-                className="min-w-0 flex-1 rounded-xl border border-card-border bg-card-hover px-3.5 py-2 text-sm text-on-card focus:border-accent focus:outline-none"
+                className="min-w-0 flex-1 rounded-xl border border-card-border bg-raised px-3.5 py-2 text-sm text-on-card focus:border-accent focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={savingName}
                 aria-label="Save name"
-                className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-on-silver transition hover:opacity-90 disabled:opacity-50"
+                className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-on-lime transition hover:bg-accent-hover disabled:opacity-50"
               >
                 <Check className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -327,7 +379,7 @@ export default function DocumentDetailPage() {
                 disabled={savingName}
                 onClick={() => setEditingName(false)}
                 aria-label="Cancel rename"
-                className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40"
+                className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-on-card transition hover:border-accent/50"
               >
                 <X className="h-4 w-4" aria-hidden="true" />
               </button>
@@ -340,18 +392,18 @@ export default function DocumentDetailPage() {
                 type="button"
                 disabled={uploading}
                 onClick={() => galleryInputRef.current?.click()}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-card-border bg-card-hover px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-50 sm:flex-none"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-50 sm:flex-none"
               >
-                <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                <ImagePlus className="h-4 w-4 text-accent" aria-hidden="true" />
                 <span>Gallery</span>
               </button>
               <button
                 type="button"
                 disabled={uploading}
                 onClick={() => cameraInputRef.current?.click()}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-card-border bg-card-hover px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-50 sm:flex-none"
+                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-50 sm:flex-none"
               >
-                <Camera className="h-4 w-4" aria-hidden="true" />
+                <Camera className="h-4 w-4 text-accent" aria-hidden="true" />
                 <span>Camera</span>
               </button>
               {uploadProgress && (
@@ -394,7 +446,7 @@ export default function DocumentDetailPage() {
             <button
               type="button"
               onClick={() => router.replace('/documents')}
-              className="mt-4 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-silver"
+              className="mt-4 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime hover:bg-accent-hover"
             >
               Back to Documents
             </button>
@@ -414,16 +466,15 @@ export default function DocumentDetailPage() {
               >
                 <button
                   type="button"
-                  onClick={() => {
-                    setViewerIndex(idx);
-                    setViewerOpen(true);
-                  }}
+                  onClick={() => void handleOpenViewer(idx)}
                   aria-label={`Open photo ${idx + 1} fullscreen`}
                   className="h-full w-full focus:outline-none"
                 >
                   <img
-                    src={photo.url}
+                    src={photo.thumbUrl}
                     alt={`${doc?.name ?? 'Document'} photo ${idx + 1}`}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover transition duration-200 group-hover:scale-[1.02]"
                   />
                 </button>
@@ -441,21 +492,39 @@ export default function DocumentDetailPage() {
         )}
       </div>
 
-      <FullscreenPhotoViewer
-        photos={viewerPhotos}
-        initialIndex={viewerIndex}
-        open={viewerOpen}
-        onClose={() => setViewerOpen(false)}
-      />
+      {viewerOpen && (
+        <FullscreenPhotoViewer
+          photos={viewerPhotos}
+          initialIndex={viewerIndex}
+          open={viewerOpen}
+          onClose={() => setViewerOpen(false)}
+        />
+      )}
 
-      <ConfirmDialog
-        open={Boolean(photoToDelete)}
-        title="Delete photo?"
-        message="This photo will be permanently removed from this document."
-        loading={deletingPhoto}
-        onConfirm={() => void handleDeletePhoto()}
-        onCancel={() => setPhotoToDelete(null)}
-      />
+      {photoToDelete && (
+        <ConfirmDialog
+          open={Boolean(photoToDelete)}
+          title="Delete photo?"
+          message="This photo will be permanently removed from this document."
+          loading={deletingPhoto}
+          onConfirm={() => void handleDeletePhoto()}
+          onCancel={() => setPhotoToDelete(null)}
+        />
+      )}
     </AppShell>
+  );
+}
+
+export default function DocumentViewPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-dvh items-center justify-center p-4">
+          <div className="h-16 w-48 animate-pulse rounded-2xl border border-card-border bg-card" />
+        </div>
+      }
+    >
+      <DocumentDetailContent />
+    </Suspense>
   );
 }

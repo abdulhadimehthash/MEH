@@ -3,7 +3,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Camera, ImagePlus, X } from 'lucide-react';
 import { Modal } from '@/components/Modal';
-import { compressImage } from '@/lib/image';
 import { getSupabaseClient } from '@/lib/supabase';
 import { useToast } from '@/components/ToastProvider';
 
@@ -11,7 +10,8 @@ const MAX_PHOTOS = 5;
 
 interface SelectedPhoto {
   id: string;
-  blob: Blob;
+  fullBlob: Blob;
+  thumbBlob: Blob;
   previewUrl: string;
 }
 
@@ -73,12 +73,14 @@ export function AddDocumentModal({
     setCompressing(true);
 
     try {
+      const { compressImage } = await import('@/lib/image');
       const processed: SelectedPhoto[] = [];
       for (const file of toProcess) {
         const compressed = await compressImage(file);
         processed.push({
           id: crypto.randomUUID(),
-          blob: compressed.blob,
+          fullBlob: compressed.fullBlob,
+          thumbBlob: compressed.thumbBlob,
           previewUrl: compressed.previewUrl,
         });
       }
@@ -134,23 +136,29 @@ export function AddDocumentModal({
       for (let i = 0; i < photos.length; i++) {
         setUploadStep(i + 1);
         const photo = photos[i];
-        const storagePath = `${userId}/${documentId}/${crypto.randomUUID()}.jpg`;
+        const fileUuid = crypto.randomUUID();
+        const storagePath = `${userId}/${documentId}/${fileUuid}.jpg`;
+        const thumbPath = `${userId}/${documentId}/${fileUuid}_thumb.jpg`;
 
-        const { error: uploadError } = await supabase.storage
-          .from('documents')
-          .upload(storagePath, photo.blob, {
+        const [fullUpload, thumbUpload] = await Promise.all([
+          supabase.storage.from('documents').upload(storagePath, photo.fullBlob, {
             contentType: 'image/jpeg',
             upsert: false,
-          });
+          }),
+          supabase.storage.from('documents').upload(thumbPath, photo.thumbBlob, {
+            contentType: 'image/jpeg',
+            upsert: false,
+          }),
+        ]);
 
-        if (uploadError) {
-          throw new Error(uploadError.message);
-        }
+        if (fullUpload.error) throw new Error(fullUpload.error.message);
+        if (thumbUpload.error) throw new Error(thumbUpload.error.message);
 
         const { error: rowError } = await supabase.from('document_photos').insert({
           document_id: documentId,
           user_id: userId,
           storage_path: storagePath,
+          thumb_path: thumbPath,
           position: i,
         });
 
@@ -188,7 +196,7 @@ export function AddDocumentModal({
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="e.g. Passport, Driver License, Lease"
-            className="w-full rounded-xl border border-card-border bg-card-hover px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            className="w-full rounded-xl border border-card-border bg-raised px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
           />
         </div>
 
@@ -205,9 +213,9 @@ export function AddDocumentModal({
               type="button"
               disabled={saving || compressing || photos.length >= MAX_PHOTOS}
               onClick={() => galleryInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 rounded-xl border border-card-border bg-card-hover px-4 py-3 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-40"
+              className="flex items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
             >
-              <ImagePlus className="h-4 w-4" aria-hidden="true" />
+              <ImagePlus className="h-4 w-4 text-accent" aria-hidden="true" />
               <span>Gallery</span>
             </button>
 
@@ -215,9 +223,9 @@ export function AddDocumentModal({
               type="button"
               disabled={saving || compressing || photos.length >= MAX_PHOTOS}
               onClick={() => cameraInputRef.current?.click()}
-              className="flex items-center justify-center gap-2 rounded-xl border border-card-border bg-card-hover px-4 py-3 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-40"
+              className="flex items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
             >
-              <Camera className="h-4 w-4" aria-hidden="true" />
+              <Camera className="h-4 w-4 text-accent" aria-hidden="true" />
               <span>Camera</span>
             </button>
           </div>
@@ -248,11 +256,13 @@ export function AddDocumentModal({
               {photos.map((photo, idx) => (
                 <div
                   key={photo.id}
-                  className="relative aspect-square overflow-hidden rounded-xl border border-card-border bg-card-hover"
+                  className="relative aspect-square overflow-hidden rounded-xl border border-card-border bg-raised"
                 >
                   <img
                     src={photo.previewUrl}
                     alt={`Selected photo ${idx + 1}`}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover"
                   />
                   <button
@@ -260,7 +270,7 @@ export function AddDocumentModal({
                     disabled={saving}
                     onClick={() => removePhoto(photo.id)}
                     aria-label={`Remove photo ${idx + 1}`}
-                    className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-card/85 text-on-card transition hover:bg-danger hover:text-on-silver disabled:opacity-40"
+                    className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-card/90 text-on-card transition hover:bg-danger hover:text-on-lime disabled:opacity-40"
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -284,7 +294,7 @@ export function AddDocumentModal({
               </span>
               <span>{progressPct}%</span>
             </div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-card-hover">
+            <div className="h-2 w-full overflow-hidden rounded-full bg-raised">
               <div
                 className="h-full bg-accent transition-all duration-200"
                 style={{ width: `${progressPct}%` }}
@@ -298,14 +308,14 @@ export function AddDocumentModal({
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="rounded-xl border border-card-border bg-card-hover px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-40"
+            className="rounded-xl border border-card-border bg-raised px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving || compressing}
-            className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90 disabled:opacity-40"
+            className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>

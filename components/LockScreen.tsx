@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Delete, Lock } from 'lucide-react';
-import { getSupabaseClient, validateSupabaseEnv } from '@/lib/supabase';
+import { prefetchAllData } from '@/lib/cache';
 
 const MEH_EMAIL =
   process.env.NEXT_PUBLIC_MEH_EMAIL || 'hadimehthashrobotics@gmail.com';
@@ -76,14 +76,32 @@ export function LockScreen() {
   const [attempts, setAttempts] = useState(0);
   const [cooldown, setCooldown] = useState(0);
   const shakeTimerRef = useRef<number | null>(null);
+  const supabasePromiseRef = useRef<Promise<typeof import('@/lib/supabase')> | null>(null);
 
   const isLockedOut = cooldown > 0;
   const inputDisabled = submitting || isLockedOut;
 
-  // Check required env vars on startup
-  useEffect(() => {
-    validateSupabaseEnv();
+  const loadSupabaseModule = useCallback(() => {
+    if (!supabasePromiseRef.current) {
+      supabasePromiseRef.current = import('@/lib/supabase');
+    }
+    return supabasePromiseRef.current;
   }, []);
+
+  // Preload Supabase lazily after first paint via requestIdleCallback
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if ('requestIdleCallback' in window) {
+      const id = window.requestIdleCallback(() => {
+        void loadSupabaseModule().then((m) => m.validateSupabaseEnv());
+      });
+      return () => window.cancelIdleCallback(id);
+    }
+    const timer = globalThis.setTimeout(() => {
+      void loadSupabaseModule().then((m) => m.validateSupabaseEnv());
+    }, 50);
+    return () => globalThis.clearTimeout(timer);
+  }, [loadSupabaseModule]);
 
   // Countdown timer when locked out after 5 wrong attempts
   useEffect(() => {
@@ -124,6 +142,7 @@ export function LockScreen() {
 
   const submitPin = useCallback(
     async (fullPin: string) => {
+      const { getSupabaseClient, validateSupabaseEnv } = await loadSupabaseModule();
       const missingEnv = validateSupabaseEnv();
       if (missingEnv.length > 0) {
         console.error('Login blocked due to missing environment variables:', missingEnv);
@@ -165,6 +184,7 @@ export function LockScreen() {
         }
 
         setAttempts(0);
+        void prefetchAllData();
         router.replace('/dashboard');
       } catch (err) {
         console.error('Unexpected login error:', err);
@@ -176,7 +196,7 @@ export function LockScreen() {
         setSubmitting(false);
       }
     },
-    [attempts, router, triggerShake]
+    [attempts, loadSupabaseModule, router, triggerShake]
   );
 
   const handleDigit = useCallback(
@@ -185,13 +205,16 @@ export function LockScreen() {
       if (pin.length >= PIN_LENGTH) return;
       setErrorMsg(null);
 
+      // Start loading Supabase on first digit if idle callback hasn't fired yet
+      void loadSupabaseModule();
+
       const next = pin + digit;
       setPin(next);
       if (next.length === PIN_LENGTH) {
         void submitPin(next);
       }
     },
-    [inputDisabled, pin, submitPin]
+    [inputDisabled, loadSupabaseModule, pin, submitPin]
   );
 
   const handleBackspace = useCallback(() => {
@@ -221,16 +244,16 @@ export function LockScreen() {
     <main
       aria-label="Unlock MEH"
       style={{
-        backgroundColor: '#0E0E11',
+        backgroundColor: '#0E0E14',
         backgroundImage:
-          'radial-gradient(ellipse 80% 45% at 50% 0%, rgba(227, 229, 233, 0.08), transparent 70%)',
+          'radial-gradient(ellipse 80% 45% at 50% 0%, rgba(216, 248, 120, 0.10), transparent 70%)',
       }}
       className="fixed inset-0 flex h-dvh w-screen flex-col items-center justify-center overflow-y-auto px-6 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] pt-[max(1.5rem,env(safe-area-inset-top,0px))] text-on-card"
     >
       <div className="flex w-full max-w-[380px] flex-col items-center">
         {/* Lock icon + Wordmark */}
         <div className="mb-8 flex flex-col items-center text-center">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-accent">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-card text-accent">
             <Lock className="h-6 w-6" aria-hidden="true" />
           </div>
           <h1 className="text-3xl font-semibold tracking-[0.26em] text-on-card md:text-4xl">
@@ -239,7 +262,7 @@ export function LockScreen() {
           <p className="mt-2 text-sm text-muted">Enter your 6-digit PIN</p>
         </div>
 
-        {/* 6 PIN dots */}
+        {/* 6 PIN dots (active dots are lime) */}
         <div
           className={`mb-4 flex items-center justify-center gap-4 ${
             shaking ? 'animate-pin-shake' : ''
@@ -292,7 +315,7 @@ export function LockScreen() {
                   onClick={handleBackspace}
                   disabled={inputDisabled || pin.length === 0}
                   aria-label="Backspace"
-                  className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full"
+                  className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card text-on-card transition hover:border-accent/50 hover:bg-card-hover active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full"
                 >
                   <Delete className="h-5 w-5 md:h-6 md:w-6" aria-hidden="true" />
                 </button>
@@ -305,7 +328,7 @@ export function LockScreen() {
                 type="button"
                 onClick={() => handleDigit(key)}
                 disabled={inputDisabled}
-                className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card-hover text-xl font-medium text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full md:text-2xl"
+                className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card text-xl font-medium text-on-card transition hover:border-accent/50 hover:bg-card-hover active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full md:text-2xl"
               >
                 {key}
               </button>

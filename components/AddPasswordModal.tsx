@@ -118,8 +118,8 @@ export function AddPasswordModal({
                   onClick={() => setCategory(cat.id)}
                   className={`flex items-center gap-3 rounded-2xl border p-3.5 text-left text-sm font-semibold transition ${
                     selected
-                      ? 'border-accent bg-accent text-on-silver'
-                      : 'border-card-border bg-card-hover text-on-card hover:border-accent/40'
+                      ? 'border-accent bg-accent text-on-lime'
+                      : 'border-card-border bg-raised text-on-card hover:border-accent/50'
                   }`}
                 >
                   <Icon className="h-5 w-5 shrink-0" aria-hidden="true" />
@@ -143,7 +143,7 @@ export function AddPasswordModal({
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="e.g. Gate code, Bank PIN, Wi-Fi"
-            className="w-full rounded-xl border border-card-border bg-card-hover px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            className="w-full rounded-xl border border-card-border bg-raised px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
           />
         </div>
 
@@ -160,7 +160,7 @@ export function AddPasswordModal({
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             placeholder="user@example.com or account ID"
-            className="w-full rounded-xl border border-card-border bg-card-hover px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+            className="w-full rounded-xl border border-card-border bg-raised px-4 py-3 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
           />
         </div>
 
@@ -178,7 +178,7 @@ export function AddPasswordModal({
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter password or code"
-              className="w-full rounded-xl border border-card-border bg-card-hover py-3 pl-4 pr-12 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
+              className="w-full rounded-xl border border-card-border bg-raised py-3 pl-4 pr-12 text-sm text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
             />
             <button
               type="button"
@@ -206,14 +206,14 @@ export function AddPasswordModal({
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="rounded-xl border border-card-border bg-card-hover px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-40"
+            className="rounded-xl border border-card-border bg-raised px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
           >
             Cancel
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90 disabled:opacity-40"
+            className="rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
           >
             {saving ? 'Saving…' : 'Save'}
           </button>

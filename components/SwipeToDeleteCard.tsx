@@ -72,7 +72,7 @@ export function SwipeToDeleteCard({
               onRequestDelete();
             }}
             aria-label={deleteLabel}
-            className="flex w-full flex-col items-center justify-center gap-1 text-xs font-semibold text-on-silver"
+            className="flex w-full flex-col items-center justify-center gap-1 text-xs font-semibold text-on-lime"
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
             <span>Delete</span>

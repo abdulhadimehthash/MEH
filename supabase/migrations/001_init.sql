@@ -10,6 +10,7 @@ create table public.document_photos (
   document_id uuid not null references public.documents(id) on delete cascade,
   user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   storage_path text not null,
+  thumb_path text,
   position int not null default 0,
   created_at timestamptz not null default now()
 );

@@ -1,5 +1,12 @@
-const CACHE_NAME = 'meh-shell-v2';
-const SHELL_URLS = ['/', '/dashboard', '/documents', '/passwords', '/manifest.webmanifest'];
+const CACHE_NAME = 'meh-shell-v3';
+const SHELL_URLS = [
+  '/',
+  '/dashboard',
+  '/documents',
+  '/documents/view',
+  '/passwords',
+  '/manifest.webmanifest',
+];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -28,25 +35,27 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return;
 
-  // Network-first for navigation requests, falling back to cached shell
-  if (request.mode === 'navigate') {
+  // Stale-while-revalidate for app shell and static assets
+  if (
+    request.mode === 'navigate' ||
+    url.pathname.startsWith('/_next/static/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname === '/manifest.webmanifest'
+  ) {
     event.respondWith(
-      fetch(request).catch(() => caches.match(request).then((res) => res || caches.match('/')))
-    );
-    return;
-  }
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(request).then((cached) => {
+          const networkFetch = fetch(request)
+            .then((response) => {
+              if (response && response.ok) {
+                cache.put(request, response.clone());
+              }
+              return response;
+            })
+            .catch(() => cached || caches.match('/'));
 
-  // Cache-first for static assets (_next/static, icons)
-  if (url.pathname.startsWith('/_next/static/') || url.pathname.startsWith('/icons/')) {
-    event.respondWith(
-      caches.match(request).then(
-        (cached) =>
-          cached ||
-          fetch(request).then((response) => {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(request, copy));
-            return response;
-          })
+          return cached || networkFetch;
+        })
       )
     );
   }

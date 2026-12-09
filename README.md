@@ -47,11 +47,11 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-## Deploy on Render
+## Deploy on Render (Static Site)
 
-1. Create a new **Web Service** on Render connected to this repository.
+1. Create a new **Static Site** on Render connected to this repository.
 2. Configure:
-   - **Build Command:** `npm run build`
-   - **Start Command:** `npm start`
-3. Add the 4 environment variables (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_MEH_EMAIL`, `NEXT_PUBLIC_SITE_URL` set to your Render URL).
+   - **Build Command:** `npm install && npm run build`
+   - **Publish Directory:** `out`
+3. Add the 4 `NEXT_PUBLIC_*` environment variables (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_MEH_EMAIL`, `NEXT_PUBLIC_SITE_URL` set to your Render URL) as **build-time environment variables**.
 4. Deploy.

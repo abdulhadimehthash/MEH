@@ -66,7 +66,7 @@ export function ConfirmDialog({
               onClick={onCancel}
               disabled={loading}
               autoFocus
-              className="rounded-xl border border-card-border bg-card-hover px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/40 disabled:opacity-50"
+              className="rounded-xl border border-card-border bg-raised px-4 py-2.5 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-50"
             >
               Cancel
             </button>
@@ -74,7 +74,7 @@ export function ConfirmDialog({
               type="button"
               onClick={onConfirm}
               disabled={loading}
-              className="rounded-xl bg-danger px-4 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90 disabled:opacity-50"
+              className="rounded-xl bg-danger px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:opacity-90 disabled:opacity-50"
             >
               {loading ? 'Deleting…' : confirmLabel}
             </button>

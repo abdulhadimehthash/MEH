@@ -1,7 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
 import {
   ChevronRight,
   Clock,
@@ -11,27 +12,37 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { AddDocumentModal } from '@/components/AddDocumentModal';
-import { AddPasswordModal } from '@/components/AddPasswordModal';
 import { useAuth } from '@/components/AuthProvider';
 import { NAV_MODULES } from '@/config/nav';
+import {
+  readCache,
+  writeCache,
+  type CachedDashboard,
+} from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
 
-interface RecentItem {
-  id: string;
-  name: string;
-  type: 'Document' | 'Password';
-  href: string;
-  createdAt: string;
-}
+const AddDocumentModal = dynamic(
+  () => import('@/components/AddDocumentModal').then((m) => m.AddDocumentModal),
+  { ssr: false }
+);
+
+const AddPasswordModal = dynamic(
+  () => import('@/components/AddPasswordModal').then((m) => m.AddPasswordModal),
+  { ssr: false }
+);
 
 export default function DashboardPage() {
   const { user, session } = useAuth();
 
-  const [docCount, setDocCount] = useState(0);
-  const [passwordCount, setPasswordCount] = useState(0);
-  const [recentItems, setRecentItems] = useState<RecentItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCache = readCache<CachedDashboard>('dashboard');
+  const [docCount, setDocCount] = useState(initialCache?.docCount ?? 0);
+  const [passwordCount, setPasswordCount] = useState(
+    initialCache?.passwordCount ?? 0
+  );
+  const [recentItems, setRecentItems] = useState(
+    initialCache?.recentItems ?? []
+  );
+  const [loading, setLoading] = useState(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [addDocOpen, setAddDocOpen] = useState(false);
@@ -39,7 +50,9 @@ export default function DashboardPage() {
 
   const loadDashboard = useCallback(async () => {
     if (!session) return;
-    setLoading(true);
+    if (!readCache<CachedDashboard>('dashboard')) {
+      setLoading(true);
+    }
     setErrorMsg(null);
 
     try {
@@ -66,21 +79,21 @@ export default function DashboardPage() {
       if (docsRecentRes.error) throw new Error(docsRecentRes.error.message);
       if (pwRecentRes.error) throw new Error(pwRecentRes.error.message);
 
-      setDocCount(docsCountRes.count ?? 0);
-      setPasswordCount(pwCountRes.count ?? 0);
+      const nextDocCount = docsCountRes.count ?? 0;
+      const nextPwCount = pwCountRes.count ?? 0;
 
-      const docItems: RecentItem[] = (docsRecentRes.data ?? []).map((d) => ({
+      const docItems = (docsRecentRes.data ?? []).map((d) => ({
         id: d.id as string,
         name: d.name as string,
-        type: 'Document',
-        href: `/documents/${d.id}`,
+        type: 'Document' as const,
+        href: `/documents/view?id=${d.id}`,
         createdAt: d.created_at as string,
       }));
 
-      const pwItems: RecentItem[] = (pwRecentRes.data ?? []).map((p) => ({
+      const pwItems = (pwRecentRes.data ?? []).map((p) => ({
         id: p.id as string,
         name: p.title as string,
-        type: 'Password',
+        type: 'Password' as const,
         href: '/passwords',
         createdAt: p.created_at as string,
       }));
@@ -92,11 +105,20 @@ export default function DashboardPage() {
         )
         .slice(0, 5);
 
+      setDocCount(nextDocCount);
+      setPasswordCount(nextPwCount);
       setRecentItems(merged);
+      writeCache('dashboard', {
+        docCount: nextDocCount,
+        passwordCount: nextPwCount,
+        recentItems: merged,
+      });
     } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : 'Failed to load dashboard.'
-      );
+      if (!readCache<CachedDashboard>('dashboard')) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Failed to load dashboard.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -141,7 +163,7 @@ export default function DashboardPage() {
           <button
             type="button"
             onClick={() => setAddDocOpen(true)}
-            className="flex items-center justify-center gap-2 rounded-2xl bg-accent px-4 py-3.5 text-sm font-semibold text-on-silver shadow-lg transition hover:opacity-90 active:scale-[0.99]"
+            className="flex items-center justify-center gap-2 rounded-2xl bg-accent px-4 py-3.5 text-sm font-semibold text-on-lime shadow-lg transition hover:bg-accent-hover active:scale-[0.99]"
           >
             <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Add document</span>
@@ -152,7 +174,7 @@ export default function DashboardPage() {
             onClick={() => setAddPasswordOpen(true)}
             className="flex items-center justify-center gap-2 rounded-2xl border border-card-border bg-card px-4 py-3.5 text-sm font-semibold text-on-card shadow-lg transition hover:bg-card-hover active:scale-[0.99]"
           >
-            <Plus className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <Plus className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
             <span>Add password</span>
           </button>
         </section>
@@ -163,7 +185,7 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={() => void loadDashboard()}
-              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90"
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
             >
               <RefreshCw className="h-4 w-4" aria-hidden="true" />
               <span>Retry</span>
@@ -188,7 +210,7 @@ export default function DashboardPage() {
                       <span className="text-xs font-medium uppercase tracking-wider">
                         Documents
                       </span>
-                      <FileText className="h-4 w-4" aria-hidden="true" />
+                      <FileText className="h-4 w-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-3 text-3xl font-semibold text-on-card">
                       {docCount}
@@ -200,7 +222,7 @@ export default function DashboardPage() {
                       <span className="text-xs font-medium uppercase tracking-wider">
                         Passwords
                       </span>
-                      <KeyRound className="h-4 w-4" aria-hidden="true" />
+                      <KeyRound className="h-4 w-4 text-accent" aria-hidden="true" />
                     </div>
                     <p className="mt-3 text-3xl font-semibold text-on-card">
                       {passwordCount}
@@ -222,7 +244,7 @@ export default function DashboardPage() {
                       className="flex items-center justify-between gap-3 rounded-2xl border border-card-border bg-card p-4 text-on-card shadow-lg transition hover:bg-card-hover"
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-card-border bg-card-hover text-accent">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent">
                           <Icon className="h-5 w-5" aria-hidden="true" />
                         </div>
                         <span className="truncate text-sm font-semibold text-on-card">
@@ -242,7 +264,7 @@ export default function DashboardPage() {
             {/* Recently added card */}
             <section className="rounded-2xl border border-card-border bg-card p-5 text-on-card shadow-lg">
               <div className="mb-4 flex items-center gap-2">
-                <Clock className="h-4 w-4 text-muted" aria-hidden="true" />
+                <Clock className="h-4 w-4 text-accent" aria-hidden="true" />
                 <h3 className="text-base font-semibold text-on-card">
                   Recently added
                 </h3>
@@ -253,7 +275,7 @@ export default function DashboardPage() {
                   {Array.from({ length: 3 }).map((_, idx) => (
                     <div
                       key={idx}
-                      className="h-14 animate-pulse rounded-xl border border-card-border bg-card-hover"
+                      className="h-14 animate-pulse rounded-xl border border-card-border bg-raised"
                     />
                   ))}
                 </div>
@@ -275,7 +297,7 @@ export default function DashboardPage() {
                         className="flex items-center justify-between gap-3 rounded-xl px-2 py-3 transition hover:bg-card-hover"
                       >
                         <div className="flex min-w-0 items-center gap-3">
-                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-card-border bg-card-hover text-accent">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent">
                             {item.type === 'Document' ? (
                               <FileText className="h-4 w-4" aria-hidden="true" />
                             ) : (
@@ -302,22 +324,23 @@ export default function DashboardPage() {
         )}
       </div>
 
-      {user && (
-        <>
-          <AddDocumentModal
-            open={addDocOpen}
-            userId={user.id}
-            onClose={() => setAddDocOpen(false)}
-            onCreated={() => void loadDashboard()}
-          />
-          <AddPasswordModal
-            open={addPasswordOpen}
-            userId={user.id}
-            initialCategory="personal"
-            onClose={() => setAddPasswordOpen(false)}
-            onCreated={() => void loadDashboard()}
-          />
-        </>
+      {user && addDocOpen && (
+        <AddDocumentModal
+          open={addDocOpen}
+          userId={user.id}
+          onClose={() => setAddDocOpen(false)}
+          onCreated={() => void loadDashboard()}
+        />
+      )}
+
+      {user && addPasswordOpen && (
+        <AddPasswordModal
+          open={addPasswordOpen}
+          userId={user.id}
+          initialCategory="personal"
+          onClose={() => setAddPasswordOpen(false)}
+          onCreated={() => void loadDashboard()}
+        />
       )}
     </AppShell>
   );

@@ -1,110 +1,120 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import dynamic from 'next/dynamic';
 import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
 import { FileText, Image as ImageIcon, RefreshCw, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
-import { AddDocumentModal } from '@/components/AddDocumentModal';
-import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { SwipeToDeleteCard } from '@/components/SwipeToDeleteCard';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/ToastProvider';
+import {
+  getCachedSignedUrls,
+  readCache,
+  writeCache,
+  type CachedDocumentItem,
+  type CachedPhotoRow,
+} from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
 
-interface PhotoRow {
-  id: string;
-  storage_path: string;
-  position: number;
-}
+const AddDocumentModal = dynamic(
+  () => import('@/components/AddDocumentModal').then((m) => m.AddDocumentModal),
+  { ssr: false }
+);
+
+const ConfirmDialog = dynamic(
+  () => import('@/components/ConfirmDialog').then((m) => m.ConfirmDialog),
+  { ssr: false }
+);
 
 interface DocumentRow {
   id: string;
   name: string;
   created_at: string;
-  document_photos: PhotoRow[];
-}
-
-interface DocumentItem {
-  id: string;
-  name: string;
-  createdAt: string;
-  photoCount: number;
-  storagePaths: string[];
-  thumbnailUrl: string | null;
+  document_photos: CachedPhotoRow[];
 }
 
 export default function DocumentsPage() {
   const { user, session } = useAuth();
   const { showToast } = useToast();
 
-  const [documents, setDocuments] = useState<DocumentItem[]>([]);
-  const [loading, setLoading] = useState(true);
+  const initialCache = readCache<CachedDocumentItem[]>('documents');
+  const [documents, setDocuments] = useState<CachedDocumentItem[]>(
+    initialCache ?? []
+  );
+  const [loading, setLoading] = useState(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<DocumentItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<CachedDocumentItem | null>(
+    null
+  );
   const [deleting, setDeleting] = useState(false);
 
   const loadDocuments = useCallback(async () => {
     if (!session) return;
-    setLoading(true);
+    if (!readCache<CachedDocumentItem[]>('documents')) {
+      setLoading(true);
+    }
     setErrorMsg(null);
 
     try {
       const supabase = getSupabaseClient();
       const { data, error } = await supabase
         .from('documents')
-        .select('id, name, created_at, document_photos(id, storage_path, position)')
-        .order('created_at', { ascending: false });
+        .select(
+          'id, name, created_at, document_photos(id, storage_path, thumb_path, position)'
+        )
+        .order('created_at', { ascending: false })
+        .limit(50);
 
       if (error) {
         throw new Error(error.message);
       }
 
       const rows = (data ?? []) as DocumentRow[];
-      const firstPaths: string[] = [];
-      const docFirstPathMap = new Map<string, string>();
+      const thumbPaths: string[] = [];
+      const docThumbMap = new Map<string, string>();
 
       for (const row of rows) {
         const sortedPhotos = [...(row.document_photos ?? [])].sort(
           (a, b) => a.position - b.position
         );
         if (sortedPhotos.length > 0) {
-          const firstPath = sortedPhotos[0].storage_path;
-          firstPaths.push(firstPath);
-          docFirstPathMap.set(row.id, firstPath);
+          const thumbPath =
+            sortedPhotos[0].thumb_path || sortedPhotos[0].storage_path;
+          thumbPaths.push(thumbPath);
+          docThumbMap.set(row.id, thumbPath);
         }
       }
 
-      const signedUrlMap = new Map<string, string>();
-      if (firstPaths.length > 0) {
-        const { data: signedData, error: signedError } = await supabase.storage
-          .from('documents')
-          .createSignedUrls(firstPaths, 900);
+      const signedUrlMap = await getCachedSignedUrls(thumbPaths);
 
-        if (!signedError && signedData) {
-          for (const entry of signedData) {
-            if (entry.path && entry.signedUrl) {
-              signedUrlMap.set(entry.path, entry.signedUrl);
-            }
-          }
+      const items: CachedDocumentItem[] = rows.map((row) => {
+        const thumbPath = docThumbMap.get(row.id) ?? null;
+        const allPaths: string[] = [];
+        for (const p of row.document_photos ?? []) {
+          allPaths.push(p.storage_path);
+          if (p.thumb_path) allPaths.push(p.thumb_path);
         }
-      }
-
-      const items: DocumentItem[] = rows.map((row) => {
-        const firstPath = docFirstPathMap.get(row.id);
         return {
           id: row.id,
           name: row.name,
           createdAt: row.created_at,
           photoCount: row.document_photos?.length ?? 0,
-          storagePaths: (row.document_photos ?? []).map((p) => p.storage_path),
-          thumbnailUrl: firstPath ? signedUrlMap.get(firstPath) ?? null : null,
+          storagePaths: allPaths,
+          thumbPath,
+          thumbnailUrl: thumbPath ? signedUrlMap.get(thumbPath) ?? null : null,
         };
       });
 
       setDocuments(items);
+      writeCache('documents', items);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to load documents.');
+      if (!readCache<CachedDocumentItem[]>('documents')) {
+        setErrorMsg(
+          err instanceof Error ? err.message : 'Failed to load documents.'
+        );
+      }
     } finally {
       setLoading(false);
     }
@@ -118,6 +128,13 @@ export default function DocumentsPage() {
     if (!deleteTarget) return;
     setDeleting(true);
     const target = deleteTarget;
+    const previousDocs = documents;
+
+    // Optimistic removal
+    const nextDocs = documents.filter((d) => d.id !== target.id);
+    setDocuments(nextDocs);
+    writeCache('documents', nextDocs);
+    setDeleteTarget(null);
 
     try {
       const supabase = getSupabaseClient();
@@ -139,10 +156,11 @@ export default function DocumentsPage() {
         throw new Error(dbError.message);
       }
 
-      setDocuments((prev) => prev.filter((d) => d.id !== target.id));
-      setDeleteTarget(null);
       showToast('Document deleted', { variant: 'success' });
     } catch (err) {
+      // Revert optimistic update on error
+      setDocuments(previousDocs);
+      writeCache('documents', previousDocs);
       showToast(err instanceof Error ? err.message : 'Delete failed', {
         variant: 'error',
       });
@@ -179,7 +197,7 @@ export default function DocumentsPage() {
           <button
             type="button"
             onClick={() => void loadDocuments()}
-            className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90"
+            className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
           >
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Retry</span>
@@ -187,7 +205,7 @@ export default function DocumentsPage() {
         </div>
       ) : documents.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-2xl border border-card-border bg-card px-6 py-16 text-center text-on-card shadow-lg">
-          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-accent">
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-raised text-accent">
             <FileText className="h-7 w-7" aria-hidden="true" />
           </div>
           <h2 className="text-base font-semibold text-on-card">No documents yet</h2>
@@ -197,7 +215,7 @@ export default function DocumentsPage() {
           <button
             type="button"
             onClick={() => setAddOpen(true)}
-            className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-silver transition hover:opacity-90"
+            className="mt-6 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
           >
             Add your first document
           </button>
@@ -210,17 +228,19 @@ export default function DocumentsPage() {
               deleteLabel={`Delete ${doc.name}`}
               onRequestDelete={() => setDeleteTarget(doc)}
             >
-              <div className="group relative rounded-2xl border border-card-border bg-card transition hover:bg-card-hover shadow-lg">
+              <div className="group relative rounded-2xl border border-card-border bg-card shadow-lg transition hover:bg-card-hover">
                 <Link
-                  href={`/documents/${doc.id}`}
+                  href={`/documents/view?id=${doc.id}`}
                   className="flex items-center gap-4 p-4 md:block md:p-0"
                 >
-                  {/* Thumbnail */}
-                  <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-card-border bg-card-hover md:h-44 md:w-full md:rounded-b-none md:rounded-t-2xl md:border-x-0 md:border-t-0">
+                  {/* Thumbnail (uses thumb_path only) */}
+                  <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-card-border bg-raised md:h-44 md:w-full md:rounded-b-none md:rounded-t-2xl md:border-x-0 md:border-t-0">
                     {doc.thumbnailUrl ? (
                       <img
                         src={doc.thumbnailUrl}
                         alt={doc.name}
+                        loading="lazy"
+                        decoding="async"
                         className="h-full w-full object-cover"
                       />
                     ) : (
@@ -260,7 +280,7 @@ export default function DocumentsPage() {
         </div>
       )}
 
-      {user && (
+      {user && addOpen && (
         <AddDocumentModal
           open={addOpen}
           userId={user.id}
@@ -269,14 +289,16 @@ export default function DocumentsPage() {
         />
       )}
 
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title="Delete document?"
-        message={`"${deleteTarget?.name ?? ''}" and all its photos will be permanently deleted.`}
-        loading={deleting}
-        onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteTarget(null)}
-      />
+      {deleteTarget && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          title="Delete document?"
+          message={`"${deleteTarget?.name ?? ''}" and all its photos will be permanently deleted.`}
+          loading={deleting}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </AppShell>
   );
 }

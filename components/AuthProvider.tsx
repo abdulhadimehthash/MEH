@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import type { Session, User } from '@supabase/supabase-js';
-import { getSupabaseClient, validateSupabaseEnv } from '@/lib/supabase';
+import { clearAllCaches } from '@/lib/cache';
 
 const AUTO_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -43,11 +43,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const lock = useCallback(async () => {
     try {
+      const { getSupabaseClient } = await import('@/lib/supabase');
       const supabase = getSupabaseClient();
       await supabase.auth.signOut();
     } catch {
       // Ignore signOut errors if client is uninitialized
     }
+    clearAllCaches();
     setSession(null);
     router.replace('/');
   }, [router]);
@@ -77,36 +79,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // Initialize session from sessionStorage and subscribe to auth changes
+  // Lazily load Supabase client: defer on '/' via requestIdleCallback so first paint is instant
   useEffect(() => {
     let mounted = true;
-    const missingEnv = validateSupabaseEnv();
-    if (missingEnv.length > 0) {
-      setLoading(false);
-      return;
-    }
+    let unsubscribe: (() => void) | undefined;
 
-    const supabase = getSupabaseClient();
+    const initAuth = async () => {
+      const { getSupabaseClient, validateSupabaseEnv } = await import('@/lib/supabase');
+      const missingEnv = validateSupabaseEnv();
+      if (missingEnv.length > 0) {
+        if (mounted) setLoading(false);
+        return;
+      }
 
-    supabase.auth.getSession().then(({ data }) => {
+      const supabase = getSupabaseClient();
+      const { data } = await supabase.auth.getSession();
       if (!mounted) return;
       setSession(data.session ?? null);
       setLoading(false);
-    });
 
-    const {
-      data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      if (!mounted) return;
-      setSession(nextSession ?? null);
-      setLoading(false);
-    });
+      const {
+        data: { subscription },
+      } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+        if (!mounted) return;
+        setSession(nextSession ?? null);
+        setLoading(false);
+      });
+      unsubscribe = () => subscription.unsubscribe();
+    };
 
+    if (pathname === '/') {
+      if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+        const idleId = window.requestIdleCallback(() => {
+          void initAuth();
+        });
+        return () => {
+          mounted = false;
+          window.cancelIdleCallback(idleId);
+          unsubscribe?.();
+        };
+      }
+      const timerId = globalThis.setTimeout(() => {
+        void initAuth();
+      }, 1);
+      return () => {
+        mounted = false;
+        globalThis.clearTimeout(timerId);
+        unsubscribe?.();
+      };
+    }
+
+    void initAuth();
     return () => {
       mounted = false;
-      subscription.unsubscribe();
+      unsubscribe?.();
     };
-  }, []);
+  }, [pathname]);
 
   // Route protection: redirect to PIN screen when unauthenticated,
   // or into /dashboard when authenticated on /
