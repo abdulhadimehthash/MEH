@@ -109,14 +109,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   // Route protection: redirect to PIN screen when unauthenticated,
-  // or into /documents when authenticated on /
+  // or into /dashboard when authenticated on /
   useEffect(() => {
     if (loading) return;
 
     if (!session && pathname !== '/') {
       router.replace('/');
     } else if (session && pathname === '/') {
-      router.replace('/documents');
+      router.replace('/dashboard');
     }
   }, [loading, session, pathname, router]);
 

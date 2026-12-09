@@ -1,5 +1,5 @@
 const CACHE_NAME = 'meh-shell-v2';
-const SHELL_URLS = ['/', '/documents', '/passwords', '/manifest.webmanifest'];
+const SHELL_URLS = ['/', '/dashboard', '/documents', '/passwords', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

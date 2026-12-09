@@ -165,7 +165,7 @@ export function LockScreen() {
         }
 
         setAttempts(0);
-        router.replace('/documents');
+        router.replace('/dashboard');
       } catch (err) {
         console.error('Unexpected login error:', err);
         const classified = classifyLoginError(err);

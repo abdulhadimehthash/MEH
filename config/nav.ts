@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { FileText, KeyRound } from 'lucide-react';
+import { FileText, KeyRound, LayoutDashboard } from 'lucide-react';
 
 export interface NavModule {
   id: string;
@@ -11,9 +11,15 @@ export interface NavModule {
 /**
  * Navigation modules for MEH.
  * Add new modules here in future phases to automatically include them
- * in both the desktop sidebar and mobile bottom tab bar.
+ * in the desktop sidebar, mobile drawer, and dashboard shortcuts.
  */
 export const NAV_MODULES: NavModule[] = [
+  {
+    id: 'dashboard',
+    label: 'Dashboard',
+    href: '/dashboard',
+    icon: LayoutDashboard,
+  },
   {
     id: 'documents',
     label: 'Documents',
