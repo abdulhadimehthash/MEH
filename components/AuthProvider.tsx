@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import type { Session, User } from '@supabase/supabase-js';
-import { getSupabaseClient } from '@/lib/supabase';
+import { getSupabaseClient, validateSupabaseEnv } from '@/lib/supabase';
 
 const AUTO_LOCK_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -52,18 +52,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     router.replace('/');
   }, [router]);
 
-  // Register PWA service worker
+  // Register PWA service worker in production; unregister on localhost to avoid stale dev chunks
   useEffect(() => {
-    if ('serviceWorker' in navigator) {
-      navigator.serviceWorker.register('/sw.js').catch(() => {
-        // Service worker registration failed silently
+    if (!('serviceWorker' in navigator)) return;
+
+    const isLocalhost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+
+    if (isLocalhost) {
+      navigator.serviceWorker.getRegistrations().then((regs) => {
+        regs.forEach((reg) => void reg.unregister());
       });
+      if ('caches' in window) {
+        caches.keys().then((keys) => {
+          keys.forEach((key) => void caches.delete(key));
+        });
+      }
+      return;
     }
+
+    navigator.serviceWorker.register('/sw.js').catch(() => {
+      // Service worker registration failed silently
+    });
   }, []);
 
   // Initialize session from sessionStorage and subscribe to auth changes
   useEffect(() => {
     let mounted = true;
+    const missingEnv = validateSupabaseEnv();
+    if (missingEnv.length > 0) {
+      setLoading(false);
+      return;
+    }
+
     const supabase = getSupabaseClient();
 
     supabase.auth.getSession().then(({ data }) => {

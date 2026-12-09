@@ -3,7 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Delete, Lock } from 'lucide-react';
-import { getMehEmail, getSupabaseClient } from '@/lib/supabase';
+import { getSupabaseClient, validateSupabaseEnv } from '@/lib/supabase';
+
+const MEH_EMAIL =
+  process.env.NEXT_PUBLIC_MEH_EMAIL || 'hadimehthashrobotics@gmail.com';
 
 const PIN_LENGTH = 6;
 const MAX_ATTEMPTS = 5;
@@ -24,6 +27,46 @@ const KEYPAD_LAYOUT: Array<string | 'empty' | 'backspace'> = [
   'backspace',
 ];
 
+function classifyLoginError(err: unknown): { message: string; isWrongPin: boolean } {
+  if (!err || typeof err !== 'object') {
+    return { message: "Can't reach server", isWrongPin: false };
+  }
+
+  const e = err as { code?: string; message?: string; status?: number; name?: string };
+  const code = (e.code ?? '').toLowerCase();
+  const msg = (e.message ?? '').toLowerCase();
+
+  if (code === 'invalid_credentials' || msg.includes('invalid login credentials')) {
+    return { message: 'Wrong PIN', isWrongPin: true };
+  }
+
+  if (code === 'email_not_confirmed' || msg.includes('email not confirmed')) {
+    return { message: 'Email not confirmed', isWrongPin: false };
+  }
+
+  if (
+    msg.includes('api key') ||
+    msg.includes('apikey') ||
+    msg.includes('invalid jwt') ||
+    code === 'invalid_api_key'
+  ) {
+    return { message: 'Invalid API key', isWrongPin: false };
+  }
+
+  if (
+    e instanceof TypeError ||
+    e.name === 'AuthRetryableFetchError' ||
+    msg.includes('failed to fetch') ||
+    msg.includes('network') ||
+    msg.includes('fetch') ||
+    e.status === 0
+  ) {
+    return { message: "Can't reach server", isWrongPin: false };
+  }
+
+  return { message: e.message || "Can't reach server", isWrongPin: false };
+}
+
 export function LockScreen() {
   const router = useRouter();
   const [pin, setPin] = useState('');
@@ -36,6 +79,11 @@ export function LockScreen() {
 
   const isLockedOut = cooldown > 0;
   const inputDisabled = submitting || isLockedOut;
+
+  // Check required env vars on startup
+  useEffect(() => {
+    validateSupabaseEnv();
+  }, []);
 
   // Countdown timer when locked out after 5 wrong attempts
   useEffect(() => {
@@ -76,9 +124,10 @@ export function LockScreen() {
 
   const submitPin = useCallback(
     async (fullPin: string) => {
-      const email = getMehEmail();
-      if (!email) {
-        setErrorMsg('Missing NEXT_PUBLIC_MEH_EMAIL configuration');
+      const missingEnv = validateSupabaseEnv();
+      if (missingEnv.length > 0) {
+        console.error('Login blocked due to missing environment variables:', missingEnv);
+        setErrorMsg('App is not configured');
         setPin('');
         triggerShake();
         return;
@@ -90,30 +139,38 @@ export function LockScreen() {
       try {
         const supabase = getSupabaseClient();
         const { error } = await supabase.auth.signInWithPassword({
-          email,
+          email: MEH_EMAIL,
           password: fullPin,
         });
 
         if (error) {
-          const nextAttempts = attempts + 1;
-          setAttempts(nextAttempts);
+          console.error('Supabase login error for', MEH_EMAIL, error);
+          const classified = classifyLoginError(error);
           setPin('');
           triggerShake();
 
-          if (nextAttempts >= MAX_ATTEMPTS) {
-            setCooldown(LOCKOUT_SECONDS);
-            setErrorMsg(`Too many attempts. Wait ${LOCKOUT_SECONDS}s`);
+          if (classified.isWrongPin) {
+            const nextAttempts = attempts + 1;
+            setAttempts(nextAttempts);
+            if (nextAttempts >= MAX_ATTEMPTS) {
+              setCooldown(LOCKOUT_SECONDS);
+              setErrorMsg(`Too many attempts. Wait ${LOCKOUT_SECONDS}s`);
+            } else {
+              setErrorMsg('Wrong PIN');
+            }
           } else {
-            setErrorMsg('Wrong PIN');
+            setErrorMsg(classified.message);
           }
           return;
         }
 
         setAttempts(0);
         router.replace('/documents');
-      } catch {
+      } catch (err) {
+        console.error('Unexpected login error:', err);
+        const classified = classifyLoginError(err);
         setPin('');
-        setErrorMsg('Connection error. Try again.');
+        setErrorMsg(classified.message);
         triggerShake();
       } finally {
         setSubmitting(false);
@@ -125,18 +182,16 @@ export function LockScreen() {
   const handleDigit = useCallback(
     (digit: string) => {
       if (inputDisabled) return;
+      if (pin.length >= PIN_LENGTH) return;
       setErrorMsg(null);
 
-      setPin((prev) => {
-        if (prev.length >= PIN_LENGTH) return prev;
-        const next = prev + digit;
-        if (next.length === PIN_LENGTH) {
-          void submitPin(next);
-        }
-        return next;
-      });
+      const next = pin + digit;
+      setPin(next);
+      if (next.length === PIN_LENGTH) {
+        void submitPin(next);
+      }
     },
-    [inputDisabled, submitPin]
+    [inputDisabled, pin, submitPin]
   );
 
   const handleBackspace = useCallback(() => {
@@ -163,23 +218,30 @@ export function LockScreen() {
   }, [handleDigit, handleBackspace]);
 
   return (
-    <main className="flex min-h-dvh w-full items-center justify-center px-4 py-8">
-      <section
-        aria-label="Unlock MEH"
-        className="w-full max-w-sm rounded-2xl border border-card-border bg-card p-8 text-on-card shadow-2xl"
-      >
-        {/* Wordmark */}
+    <main
+      aria-label="Unlock MEH"
+      style={{
+        backgroundColor: '#0E0E11',
+        backgroundImage:
+          'radial-gradient(ellipse 80% 45% at 50% 0%, rgba(227, 229, 233, 0.08), transparent 70%)',
+      }}
+      className="fixed inset-0 flex h-dvh w-screen flex-col items-center justify-center overflow-y-auto px-6 pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] pt-[max(1.5rem,env(safe-area-inset-top,0px))] text-on-card"
+    >
+      <div className="flex w-full max-w-[380px] flex-col items-center">
+        {/* Lock icon + Wordmark */}
         <div className="mb-8 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-accent">
-            <Lock className="h-5 w-5" aria-hidden="true" />
+          <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-accent">
+            <Lock className="h-6 w-6" aria-hidden="true" />
           </div>
-          <h1 className="text-2xl font-semibold tracking-[0.2em] text-on-card">MEH</h1>
-          <p className="mt-1 text-sm text-muted">Enter your 6-digit PIN</p>
+          <h1 className="text-3xl font-semibold tracking-[0.26em] text-on-card md:text-4xl">
+            MEH
+          </h1>
+          <p className="mt-2 text-sm text-muted">Enter your 6-digit PIN</p>
         </div>
 
         {/* 6 PIN dots */}
         <div
-          className={`mb-4 flex items-center justify-center gap-3.5 ${
+          className={`mb-4 flex items-center justify-center gap-4 ${
             shaking ? 'animate-pin-shake' : ''
           }`}
           role="status"
@@ -201,7 +263,7 @@ export function LockScreen() {
         </div>
 
         {/* Status / error message with reserved height */}
-        <div className="mb-6 flex min-h-6 items-center justify-center text-center text-sm">
+        <div className="mb-7 flex min-h-6 items-center justify-center text-center text-sm">
           {isLockedOut ? (
             <span className="font-medium text-warning">
               Locked for {cooldown}s
@@ -216,7 +278,7 @@ export function LockScreen() {
         </div>
 
         {/* Numeric keypad */}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid w-full grid-cols-3 gap-3.5 md:gap-4">
           {KEYPAD_LAYOUT.map((key, idx) => {
             if (key === 'empty') {
               return <div key={`empty-${idx}`} aria-hidden="true" />;
@@ -230,9 +292,9 @@ export function LockScreen() {
                   onClick={handleBackspace}
                   disabled={inputDisabled || pin.length === 0}
                   aria-label="Backspace"
-                  className="flex h-16 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40"
+                  className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card-hover text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full"
                 >
-                  <Delete className="h-5 w-5" aria-hidden="true" />
+                  <Delete className="h-5 w-5 md:h-6 md:w-6" aria-hidden="true" />
                 </button>
               );
             }
@@ -243,14 +305,14 @@ export function LockScreen() {
                 type="button"
                 onClick={() => handleDigit(key)}
                 disabled={inputDisabled}
-                className="flex h-16 items-center justify-center rounded-2xl border border-card-border bg-card-hover text-xl font-medium text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40"
+                className="mx-auto flex h-16 w-full items-center justify-center rounded-2xl border border-card-border bg-card-hover text-xl font-medium text-on-card transition hover:border-accent/40 active:scale-95 disabled:opacity-40 md:h-[88px] md:w-[88px] md:rounded-full md:text-2xl"
               >
                 {key}
               </button>
             );
           })}
         </div>
-      </section>
+      </div>
     </main>
   );
 }

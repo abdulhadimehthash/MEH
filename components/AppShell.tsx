@@ -79,7 +79,7 @@ export function AppShell({
 
       {/* Main content area */}
       <div className="flex min-h-dvh flex-1 flex-col md:pl-64">
-        <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-28 pt-5 md:px-8 md:py-8">
+        <main className="w-full flex-1 px-4 pb-28 pt-5 md:px-8 md:py-8">
           {/* Header card */}
           <header className="mb-6 flex items-center justify-between gap-3 rounded-2xl border border-card-border bg-card px-5 py-4 text-on-card shadow-lg">
             <div className="flex items-center gap-3">

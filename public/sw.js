@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meh-shell-v1';
+const CACHE_NAME = 'meh-shell-v2';
 const SHELL_URLS = ['/', '/documents', '/passwords', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -23,9 +23,10 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(request.url);
 
-  // Never cache Supabase API or storage requests
+  // Never cache Supabase API or storage requests, or localhost dev chunks
   if (url.hostname.includes('supabase.co')) return;
   if (url.origin !== self.location.origin) return;
+  if (url.hostname === 'localhost' || url.hostname === '127.0.0.1') return;
 
   // Network-first for navigation requests, falling back to cached shell
   if (request.mode === 'navigate') {

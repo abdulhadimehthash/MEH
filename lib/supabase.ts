@@ -2,11 +2,34 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 let browserClient: SupabaseClient | null = null;
 
+export const MEH_EMAIL =
+  process.env.NEXT_PUBLIC_MEH_EMAIL || 'hadimehthashrobotics@gmail.com';
+
 /**
- * Returns the configured single-user email from NEXT_PUBLIC_MEH_EMAIL.
+ * Returns the configured single-user email, falling back to the default account.
  */
 export function getMehEmail(): string {
-  return process.env.NEXT_PUBLIC_MEH_EMAIL ?? '';
+  return MEH_EMAIL;
+}
+
+/**
+ * Checks that required public Supabase env vars are present and logs
+ * any missing variable via console.error.
+ */
+export function validateSupabaseEnv(): string[] {
+  const missing: string[] = [];
+  if (!process.env.NEXT_PUBLIC_SUPABASE_URL) {
+    missing.push('NEXT_PUBLIC_SUPABASE_URL');
+  }
+  if (!process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {
+    missing.push('NEXT_PUBLIC_SUPABASE_ANON_KEY');
+  }
+
+  for (const name of missing) {
+    console.error(`Missing required environment variable: ${name}`);
+  }
+
+  return missing;
 }
 
 /**

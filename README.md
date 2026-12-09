@@ -24,7 +24,7 @@ Never expose or use the Supabase `service_role` key in the frontend.
 ## Database & Storage Setup
 
 1. Open your Supabase project's **SQL Editor**.
-2. Paste and run the contents of [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql).
+2. Paste the full contents of [`supabase/migrations/001_init.sql`](supabase/migrations/001_init.sql) into the Supabase SQL Editor and run it once.
    - Creates `documents`, `document_photos`, and `passwords` tables with Row Level Security (`user_id = auth.uid()`).
    - Adds the `enforce_max_5_photos` trigger on `document_photos`.
    - Creates the private `documents` storage bucket and RLS policies on `storage.objects`.
