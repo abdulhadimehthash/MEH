@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# MEH
 
-## Getting Started
+Private, single-user personal manager PWA (Phase 1: **Documents** and **Passwords**).
 
-First, run the development server:
+## Tech Stack
+
+- Next.js 15 (App Router) + TypeScript + Tailwind CSS
+- Supabase (Auth, Postgres, Storage via `@supabase/supabase-js`)
+- Installable PWA (`manifest.webmanifest`, icons, service worker)
+
+## Environment Variables
+
+Copy `.env.example` to `.env.local` and set:
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-supabase-anon-or-publishable-key
+NEXT_PUBLIC_MEH_EMAIL=you@example.com
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Never expose or use the Supabase `service_role` key in the frontend.
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## Database & Storage Setup
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+1. Open your Supabase project's **SQL Editor**.
+2. Paste and run the contents of [`supabase/migrations/001_initial_schema.sql`](supabase/migrations/001_initial_schema.sql).
+   - Creates `documents`, `document_photos`, and `passwords` tables with Row Level Security (`user_id = auth.uid()`).
+   - Adds the `enforce_max_5_photos` trigger on `document_photos`.
+   - Creates the private `documents` storage bucket and RLS policies on `storage.objects`.
 
-## Learn More
+## Create the Single User
 
-To learn more about Next.js, take a look at the following resources:
+MEH uses a single Supabase Auth user whose email matches `NEXT_PUBLIC_MEH_EMAIL` and whose password is your **6-digit numeric PIN**:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+1. In Supabase Dashboard, go to **Authentication → Users → Add user → Create new user**.
+2. Enter the email matching `NEXT_PUBLIC_MEH_EMAIL`.
+3. Enter your 6-digit numeric PIN as the password (e.g. `123456`).
+4. Ensure **Auto Confirm User** is enabled.
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Local Development
 
-## Deploy on Vercel
+```bash
+npm install
+npm run dev
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+Open `http://localhost:3000`.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Deploy on Render
+
+1. Create a new **Web Service** on Render connected to this repository.
+2. Configure:
+   - **Build Command:** `npm run build`
+   - **Start Command:** `npm start`
+3. Add the 4 environment variables (`NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `NEXT_PUBLIC_MEH_EMAIL`, `NEXT_PUBLIC_SITE_URL` set to your Render URL).
+4. Deploy.
