@@ -1,10 +1,11 @@
-const CACHE_NAME = 'meh-shell-v3';
+const CACHE_NAME = 'meh-shell-v4';
 const SHELL_URLS = [
   '/',
   '/dashboard',
   '/documents',
   '/documents/view',
   '/passwords',
+  '/environment',
   '/manifest.webmanifest',
 ];
 

@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { FileText, KeyRound, LayoutDashboard } from 'lucide-react';
+import { Braces, FileText, KeyRound, LayoutDashboard } from 'lucide-react';
 
 export interface NavModule {
   id: string;
@@ -31,5 +31,11 @@ export const NAV_MODULES: NavModule[] = [
     label: 'Passwords',
     href: '/passwords',
     icon: KeyRound,
+  },
+  {
+    id: 'environment',
+    label: 'Environment',
+    href: '/environment',
+    icon: Braces,
   },
 ];

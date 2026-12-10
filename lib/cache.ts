@@ -38,6 +38,13 @@ export interface CachedDashboard {
   }>;
 }
 
+export interface CachedEnvVar {
+  id: string;
+  key: string;
+  value: string;
+  position: number;
+}
+
 interface SignedUrlCacheEntry {
   url: string;
   expiresAt: number;
@@ -48,6 +55,7 @@ const KEYS = {
   passwords: 'meh_cache_passwords_v1',
   dashboard: 'meh_cache_dashboard_v1',
   signedUrls: 'meh_cache_signed_urls_v1',
+  envVars: 'meh_cache_env_vars_v1',
 } as const;
 
 const memoryCache = new Map<string, unknown>();
