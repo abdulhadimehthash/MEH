@@ -1,133 +1,58 @@
 'use client';
 
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import {
-  Braces,
-  Copy,
-  Eye,
-  EyeOff,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Trash2,
-} from 'lucide-react';
+import dynamic from 'next/dynamic';
+import Link from 'next/link';
+import { useCallback, useEffect, useState } from 'react';
+import { Braces, ChevronRight, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import { SwipeToDeleteCard } from '@/components/SwipeToDeleteCard';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/ToastProvider';
 import {
   readCache,
   writeCache,
-  type CachedEnvVar,
+  type CachedEnvProject,
 } from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
 
-const MASKED_VALUE = '••••••••••••'; // Fixed 12 dots
+const AddEnvProjectModal = dynamic(
+  () =>
+    import('@/components/AddEnvProjectModal').then((m) => m.AddEnvProjectModal),
+  { ssr: false }
+);
 
-interface DraftRow {
-  localId: string;
-  id?: string;
-  key: string;
-  value: string;
+const ConfirmDialog = dynamic(
+  () => import('@/components/ConfirmDialog').then((m) => m.ConfirmDialog),
+  { ssr: false }
+);
+
+interface ProjectRow {
+  id: string;
+  name: string;
+  position: number;
+  created_at: string;
+  env_vars: Array<{ count: number }>;
 }
 
-function AutoGrowTextarea({
-  value,
-  onChange,
-  disabled,
-  ariaLabel,
-  placeholder,
-}: {
-  value: string;
-  onChange: (val: string) => void;
-  disabled?: boolean;
-  ariaLabel: string;
-  placeholder?: string;
-}) {
-  const ref = useRef<HTMLTextAreaElement>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
-  }, [value]);
-
-  return (
-    <textarea
-      ref={ref}
-      rows={1}
-      value={value}
-      disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
-      aria-label={ariaLabel}
-      placeholder={placeholder}
-      autoCapitalize="off"
-      autoCorrect="off"
-      spellCheck={false}
-      autoComplete="off"
-      inputMode="text"
-      className="w-full resize-none overflow-hidden rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-base text-on-card placeholder:text-muted focus:border-accent focus:outline-none disabled:opacity-50"
-    />
-  );
-}
-
-async function copyWithFallback(text: string): Promise<boolean> {
-  if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch {
-      // Fall through to execCommand fallback
-    }
-  }
-
-  try {
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.top = '-9999px';
-    textarea.style.left = '-9999px';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    textarea.focus();
-    textarea.select();
-    textarea.setSelectionRange(0, text.length);
-    const ok = document.execCommand('copy');
-    document.body.removeChild(textarea);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
-export default function EnvironmentPage() {
+export default function EnvironmentProjectsPage() {
   const { user, session } = useAuth();
   const { showToast } = useToast();
 
-  const initialCache = readCache<CachedEnvVar[]>('envVars');
-  const [savedVars, setSavedVars] = useState<CachedEnvVar[]>(
+  const initialCache = readCache<CachedEnvProject[]>('envProjects');
+  const [projects, setProjects] = useState<CachedEnvProject[]>(
     initialCache ?? []
   );
   const [loading, setLoading] = useState(!initialCache);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [addOpen, setAddOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<CachedEnvProject | null>(
+    null
+  );
+  const [deleting, setDeleting] = useState(false);
 
-  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
-
-  const [isEditing, setIsEditing] = useState(false);
-  const [draftRows, setDraftRows] = useState<DraftRow[]>([]);
-  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
-
-  const loadEnvVars = useCallback(async () => {
+  const loadProjects = useCallback(async () => {
     if (!session) return;
-    if (!readCache<CachedEnvVar[]>('envVars')) {
+    if (!readCache<CachedEnvProject[]>('envProjects')) {
       setLoading(true);
     }
     setErrorMsg(null);
@@ -135,20 +60,28 @@ export default function EnvironmentPage() {
     try {
       const supabase = getSupabaseClient();
       const { data, error } = await supabase
-        .from('env_vars')
-        .select('id, key, value, position')
+        .from('env_projects')
+        .select('id, name, position, created_at, env_vars(count)')
         .order('position', { ascending: true })
         .order('created_at', { ascending: true });
 
       if (error) throw new Error(error.message);
 
-      const rows = (data ?? []) as CachedEnvVar[];
-      setSavedVars(rows);
-      writeCache('envVars', rows);
+      const rows = (data ?? []) as ProjectRow[];
+      const items: CachedEnvProject[] = rows.map((row) => ({
+        id: row.id,
+        name: row.name,
+        position: row.position,
+        created_at: row.created_at,
+        varCount: row.env_vars?.[0]?.count ?? 0,
+      }));
+
+      setProjects(items);
+      writeCache('envProjects', items);
     } catch (err) {
-      if (!readCache<CachedEnvVar[]>('envVars')) {
+      if (!readCache<CachedEnvProject[]>('envProjects')) {
         setErrorMsg(
-          err instanceof Error ? err.message : 'Failed to load environment variables.'
+          err instanceof Error ? err.message : 'Failed to load projects.'
         );
       }
     } finally {
@@ -157,541 +90,170 @@ export default function EnvironmentPage() {
   }, [session]);
 
   useEffect(() => {
-    void loadEnvVars();
-  }, [loadEnvVars]);
+    void loadProjects();
+  }, [loadProjects]);
 
-  // Re-mask all values when leaving/hiding the page or locking
-  useEffect(() => {
-    if (!session) {
-      setRevealedIds(new Set());
-    }
-  }, [session]);
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    const target = deleteTarget;
+    const previousProjects = projects;
 
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        setRevealedIds(new Set());
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      setRevealedIds(new Set());
-    };
-  }, []);
+    // Optimistic delete
+    const nextProjects = projects.filter((p) => p.id !== target.id);
+    setProjects(nextProjects);
+    writeCache('envProjects', nextProjects);
+    setDeleteTarget(null);
 
-  const hasUnsavedChanges = useMemo(() => {
-    if (!isEditing) return false;
-    if (draftRows.length !== savedVars.length) return true;
-    return draftRows.some((row, idx) => {
-      const orig = savedVars[idx];
-      if (!orig) return true;
-      return row.key !== orig.key || row.value !== orig.value;
-    });
-  }, [isEditing, draftRows, savedVars]);
-
-  // Warn on browser reload/close or internal link navigation when dirty
-  useEffect(() => {
-    if (!hasUnsavedChanges) return;
-
-    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = '';
-    };
-
-    const handleDocumentClick = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null;
-      const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
-      if (!anchor) return;
-      const href = anchor.getAttribute('href');
-      if (!href || href.startsWith('#')) return;
-      const confirmed = window.confirm(
-        'You have unsaved changes. Leave without saving?'
-      );
-      if (!confirmed) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    document.addEventListener('click', handleDocumentClick, true);
-    return () => {
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      document.removeEventListener('click', handleDocumentClick, true);
-    };
-  }, [hasUnsavedChanges]);
-
-  const enterEditMode = (addBlankIfEmpty = false) => {
-    setRevealedIds(new Set());
-    setRowErrors({});
-    if (savedVars.length === 0 && addBlankIfEmpty) {
-      setDraftRows([
-        { localId: crypto.randomUUID(), key: '', value: '' },
-      ]);
-    } else {
-      setDraftRows(
-        savedVars.map((v) => ({
-          localId: v.id,
-          id: v.id,
-          key: v.key,
-          value: v.value,
-        }))
-      );
-    }
-    setIsEditing(true);
-  };
-
-  const handleCancel = () => {
-    setIsEditing(false);
-    setDraftRows([]);
-    setRowErrors({});
-  };
-
-  const handleAddRow = () => {
-    setDraftRows((prev) => [
-      ...prev,
-      { localId: crypto.randomUUID(), key: '', value: '' },
-    ]);
-  };
-
-  const handleRemoveRow = (localId: string) => {
-    setDraftRows((prev) => prev.filter((r) => r.localId !== localId));
-    setRowErrors((prev) => {
-      if (!prev[localId]) return prev;
-      const next = { ...prev };
-      delete next[localId];
-      return next;
-    });
-  };
-
-  const handleUpdateKey = (localId: string, nextKey: string) => {
-    setDraftRows((prev) =>
-      prev.map((r) => (r.localId === localId ? { ...r, key: nextKey } : r))
-    );
-    setRowErrors((prev) => {
-      if (!prev[localId]) return prev;
-      const next = { ...prev };
-      delete next[localId];
-      return next;
-    });
-  };
-
-  const handleUpdateValue = (localId: string, nextValue: string) => {
-    setDraftRows((prev) =>
-      prev.map((r) => (r.localId === localId ? { ...r, value: nextValue } : r))
-    );
-  };
-
-  const handleSave = async () => {
-    if (!user) return;
-
-    // Validate: trim ONLY key, never alter value
-    const errors: Record<string, string> = {};
-    const seenKeys = new Map<string, string>();
-
-    for (const row of draftRows) {
-      const trimmedKey = row.key.trim();
-      if (!trimmedKey) {
-        errors[row.localId] = 'Key is required';
-        continue;
-      }
-      if (seenKeys.has(trimmedKey)) {
-        errors[row.localId] = `Duplicate key "${trimmedKey}"`;
-      } else {
-        seenKeys.set(trimmedKey, row.localId);
-      }
-    }
-
-    if (Object.keys(errors).length > 0) {
-      setRowErrors(errors);
-      return;
-    }
-
-    setSaving(true);
     try {
       const supabase = getSupabaseClient();
-      const keptIds = new Set(
-        draftRows.map((r) => r.id).filter((id): id is string => Boolean(id))
-      );
-      const deletedIds = savedVars
-        .map((v) => v.id)
-        .filter((id) => !keptIds.has(id));
+      const { error } = await supabase
+        .from('env_projects')
+        .delete()
+        .eq('id', target.id);
 
-      if (deletedIds.length > 0) {
-        const { error: delError } = await supabase
-          .from('env_vars')
-          .delete()
-          .in('id', deletedIds);
-        if (delError) throw new Error(delError.message);
-      }
-
-      const now = new Date().toISOString();
-      const normalizedRows: CachedEnvVar[] = draftRows.map((row, idx) => ({
-        id: row.id ?? crypto.randomUUID(),
-        key: row.key.trim(),
-        value: row.value, // exact plain text, never trimmed or altered
-        position: idx,
-      }));
-
-      if (normalizedRows.length > 0) {
-        const payload = normalizedRows.map((r) => ({
-          id: r.id,
-          user_id: user.id,
-          key: r.key,
-          value: r.value,
-          position: r.position,
-          updated_at: now,
-        }));
-
-        const { error: upsertError } = await supabase
-          .from('env_vars')
-          .upsert(payload, { onConflict: 'id' });
-
-        if (upsertError) throw new Error(upsertError.message);
-      }
-
-      setSavedVars(normalizedRows);
-      writeCache('envVars', normalizedRows);
-      setIsEditing(false);
-      setDraftRows([]);
-      setRowErrors({});
-      showToast('Saved', { variant: 'success' });
+      if (error) throw new Error(error.message);
+      showToast('Project deleted', { variant: 'success' });
     } catch (err) {
-      showToast(
-        err instanceof Error ? err.message : 'Failed to save variables',
-        { variant: 'error' }
-      );
+      setProjects(previousProjects);
+      writeCache('envProjects', previousProjects);
+      showToast(err instanceof Error ? err.message : 'Delete failed', {
+        variant: 'error',
+      });
     } finally {
-      setSaving(false);
+      setDeleting(false);
     }
   };
 
-  const toggleReveal = (id: string) => {
-    setRevealedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) {
-        next.delete(id);
-      } else {
-        next.add(id);
-      }
-      return next;
-    });
-  };
-
-  const handleCopy = async (value: string) => {
-    const ok = await copyWithFallback(value);
-    if (ok) {
-      showToast('Copied', { variant: 'success' });
-    } else {
-      showToast('Could not copy to clipboard', { variant: 'error' });
-    }
-  };
+  const desktopAddButton = (
+    <button
+      type="button"
+      onClick={() => setAddOpen(true)}
+      className="hidden items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime transition hover:bg-accent-hover md:inline-flex"
+    >
+      <Plus className="h-4 w-4" aria-hidden="true" />
+      <span>Add project</span>
+    </button>
+  );
 
   return (
-    <AppShell title="Environment">
-      <section className="rounded-2xl border border-card-border bg-card p-5 text-on-card shadow-lg md:p-6">
-        {/* Card header */}
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-card-border pb-4">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-semibold text-on-card">
-              Environment Variables
-            </h2>
-            <p className="mt-1 text-sm text-muted">
-              Set environment-specific config and secrets, then read those values from your code.
-            </p>
-          </div>
+    <AppShell title="Environment" headerRight={desktopAddButton}>
+      <div className="space-y-4">
+        {/* Mobile full-width Add project button at top */}
+        <button
+          type="button"
+          onClick={() => setAddOpen(true)}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-accent px-4 py-3.5 text-sm font-semibold text-on-lime shadow-lg transition hover:bg-accent-hover active:scale-[0.99] md:hidden"
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          <span>Add project</span>
+        </button>
 
-          {!isEditing ? (
+        {loading ? (
+          <div className="space-y-3">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-20 animate-pulse rounded-2xl border border-card-border bg-card"
+              />
+            ))}
+          </div>
+        ) : errorMsg ? (
+          <div className="rounded-2xl border border-card-border bg-card p-8 text-center text-on-card shadow-lg">
+            <p className="text-sm text-danger">{errorMsg}</p>
             <button
               type="button"
-              disabled={loading || Boolean(errorMsg)}
-              onClick={() => enterEditMode(savedVars.length === 0)}
-              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
+              onClick={() => void loadProjects()}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
             >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              <span>Edit</span>
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              <span>Retry</span>
             </button>
-          ) : (
-            <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleCancel}
-                className="rounded-xl border border-card-border bg-raised px-4 py-2 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={saving}
-                onClick={() => void handleSave()}
-                className="rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
-              >
-                {saving ? 'Saving…' : 'Save'}
-              </button>
+          </div>
+        ) : projects.length === 0 ? (
+          <div className="flex flex-col items-center justify-center rounded-2xl border border-card-border bg-card px-6 py-16 text-center text-on-card shadow-lg">
+            <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-raised text-accent">
+              <Braces className="h-7 w-7" aria-hidden="true" />
             </div>
-          )}
-        </div>
-
-        {/* Body */}
-        <div className="pt-5">
-          {loading ? (
-            <div className="space-y-3">
-              {Array.from({ length: 4 }).map((_, idx) => (
-                <div
-                  key={idx}
-                  className="h-14 animate-pulse rounded-xl border border-card-border bg-raised"
-                />
-              ))}
-            </div>
-          ) : errorMsg ? (
-            <div className="py-10 text-center">
-              <p className="text-sm text-danger">{errorMsg}</p>
-              <button
-                type="button"
-                onClick={() => void loadEnvVars()}
-                className="mt-4 inline-flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
+            <h2 className="text-base font-semibold text-on-card">
+              No projects yet
+            </h2>
+            <button
+              type="button"
+              onClick={() => setAddOpen(true)}
+              className="mt-5 inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              <span>Add project</span>
+            </button>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {projects.map((project) => (
+              <SwipeToDeleteCard
+                key={project.id}
+                deleteLabel={`Delete ${project.name}`}
+                onRequestDelete={() => setDeleteTarget(project)}
               >
-                <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                <span>Retry</span>
-              </button>
-            </div>
-          ) : !isEditing ? (
-            savedVars.length === 0 ? (
-              <div className="flex flex-col items-center justify-center py-12 text-center">
-                <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-card-border bg-raised text-accent">
-                  <Braces className="h-7 w-7" aria-hidden="true" />
-                </div>
-                <h3 className="text-base font-semibold text-on-card">
-                  No variables yet
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => enterEditMode(true)}
-                  className="mt-5 inline-flex items-center gap-2 rounded-xl bg-accent px-5 py-2.5 text-sm font-semibold text-on-lime transition hover:bg-accent-hover"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span>Add variable</span>
-                </button>
-              </div>
-            ) : (
-              <>
-                {/* Desktop table-style list */}
-                <div className="hidden md:block">
-                  <div className="mb-2.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted">
-                    <span>KEY</span>
-                    <span>VALUE</span>
-                    <span className="sr-only">Actions</span>
-                  </div>
-                  <div className="space-y-2.5">
-                    {savedVars.map((item) => {
-                      const revealed = revealedIds.has(item.id);
-                      return (
-                        <div
-                          key={item.id}
-                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-start gap-3"
-                        >
-                          <div className="min-w-0 break-all rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-sm text-on-card">
-                            {item.key}
-                          </div>
-
-                          <div className="min-h-[42px] min-w-0 whitespace-pre-wrap break-all rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-sm text-on-card">
-                            {revealed ? item.value : MASKED_VALUE}
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleCopy(item.value)}
-                              aria-label={`Copy value for ${item.key}`}
-                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                            >
-                              <Copy className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleReveal(item.id)}
-                              aria-label={
-                                revealed
-                                  ? `Hide value for ${item.key}`
-                                  : `Show value for ${item.key}`
-                              }
-                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                            >
-                              {revealed ? (
-                                <EyeOff className="h-4 w-4" aria-hidden="true" />
-                              ) : (
-                                <Eye className="h-4 w-4" aria-hidden="true" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Mobile card list */}
-                <div className="space-y-3 md:hidden">
-                  {savedVars.map((item) => {
-                    const revealed = revealedIds.has(item.id);
-                    return (
-                      <div
-                        key={item.id}
-                        className="space-y-2 rounded-xl border border-card-border bg-card-hover p-3.5"
-                      >
-                        <div className="break-all rounded-xl border border-card-border bg-raised px-3 py-2 font-mono text-sm font-medium text-on-card">
-                          {item.key}
-                        </div>
-
-                        <div className="flex items-start gap-2">
-                          <div className="min-h-[44px] min-w-0 flex-1 whitespace-pre-wrap break-all rounded-xl border border-card-border bg-raised px-3 py-2.5 font-mono text-sm text-on-card">
-                            {revealed ? item.value : MASKED_VALUE}
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => void handleCopy(item.value)}
-                            aria-label={`Copy value for ${item.key}`}
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                          >
-                            <Copy className="h-4 w-4" aria-hidden="true" />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => toggleReveal(item.id)}
-                            aria-label={
-                              revealed
-                                ? `Hide value for ${item.key}`
-                                : `Show value for ${item.key}`
-                            }
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                          >
-                            {revealed ? (
-                              <EyeOff className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-4 w-4" aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )
-          ) : (
-            /* EDIT MODE */
-            <div className="space-y-4">
-              {draftRows.length > 0 && (
-                <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted md:grid">
-                  <span>KEY</span>
-                  <span>VALUE</span>
-                  <span className="w-10" aria-hidden="true" />
-                </div>
-              )}
-
-              <div className="space-y-3">
-                {draftRows.map((row, idx) => {
-                  const rowError = rowErrors[row.localId];
-                  return (
-                    <div
-                      key={row.localId}
-                      className="rounded-xl border border-card-border bg-card-hover p-3 md:border-0 md:bg-transparent md:p-0"
-                    >
-                      <div className="grid grid-cols-1 items-start gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] md:gap-3">
-                        <div className="min-w-0">
-                          <input
-                            type="text"
-                            value={row.key}
-                            disabled={saving}
-                            onChange={(e) =>
-                              handleUpdateKey(row.localId, e.target.value)
-                            }
-                            placeholder={`KEY_${idx + 1}`}
-                            aria-label={`Key ${idx + 1}`}
-                            autoCapitalize="off"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            autoComplete="off"
-                            inputMode="text"
-                            className={`w-full rounded-xl border bg-raised px-3.5 py-2.5 font-mono text-base text-on-card placeholder:text-muted focus:outline-none disabled:opacity-50 ${
-                              rowError
-                                ? 'border-danger focus:border-danger'
-                                : 'border-card-border focus:border-accent'
-                            }`}
-                          />
-                          {rowError && (
-                            <p role="alert" className="mt-1 text-xs text-danger">
-                              {rowError}
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="flex items-start gap-2 md:contents">
-                          <div className="min-w-0 flex-1">
-                            <AutoGrowTextarea
-                              value={row.value}
-                              disabled={saving}
-                              onChange={(val) =>
-                                handleUpdateValue(row.localId, val)
-                              }
-                              ariaLabel={`Value ${idx + 1}`}
-                              placeholder="value"
-                            />
-                          </div>
-
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => handleRemoveRow(row.localId)}
-                            aria-label={`Delete variable ${row.key || idx + 1}`}
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-muted transition hover:border-danger/50 hover:text-danger disabled:opacity-40 md:h-[46px] md:w-[46px]"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
-                        </div>
-                      </div>
+                <div className="group flex items-center justify-between gap-3 rounded-2xl border border-card-border bg-card p-4 text-on-card shadow-lg transition hover:bg-card-hover">
+                  <Link
+                    href={`/environment/project/?id=${project.id}`}
+                    className="flex min-w-0 flex-1 items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <h2 className="truncate text-base font-semibold text-on-card">
+                        {project.name}
+                      </h2>
+                      <p className="mt-1 text-xs text-muted">
+                        {project.varCount}{' '}
+                        {project.varCount === 1 ? 'variable' : 'variables'}
+                      </p>
                     </div>
-                  );
-                })}
-              </div>
+                    <ChevronRight
+                      className="h-4 w-4 shrink-0 text-muted md:hidden"
+                      aria-hidden="true"
+                    />
+                  </Link>
 
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleAddRow}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 md:w-auto"
-              >
-                <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
-                <span>Add variable</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => setDeleteTarget(project)}
+                    aria-label={`Delete ${project.name}`}
+                    className="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-muted opacity-0 transition hover:border-danger/50 hover:text-danger group-hover:opacity-100 focus-visible:opacity-100 md:flex"
+                  >
+                    <Trash2 className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </SwipeToDeleteCard>
+            ))}
+          </div>
+        )}
+      </div>
 
-              {/* Sticky Save / Cancel bar on mobile */}
-              <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 rounded-2xl border border-card-border bg-card/95 p-3 shadow-2xl backdrop-blur md:hidden">
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={handleCancel}
-                  className="flex-1 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-medium text-on-card transition hover:border-accent/50 disabled:opacity-40"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void handleSave()}
-                  className="flex-1 rounded-xl bg-accent px-4 py-3 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
-                >
-                  {saving ? 'Saving…' : 'Save'}
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
+      {user && addOpen && (
+        <AddEnvProjectModal
+          open={addOpen}
+          userId={user.id}
+          nextPosition={projects.length}
+          onClose={() => setAddOpen(false)}
+          onCreated={(created) => {
+            const next = [...projects, created];
+            setProjects(next);
+            writeCache('envProjects', next);
+          }}
+        />
+      )}
+
+      {deleteTarget && (
+        <ConfirmDialog
+          open={Boolean(deleteTarget)}
+          title="Delete project?"
+          message="Delete this project and all its variables? This cannot be undone."
+          loading={deleting}
+          onConfirm={() => void handleConfirmDelete()}
+          onCancel={() => setDeleteTarget(null)}
+        />
+      )}
     </AppShell>
   );
 }

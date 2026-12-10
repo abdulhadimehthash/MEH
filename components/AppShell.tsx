@@ -4,7 +4,7 @@ import dynamic from 'next/dynamic';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
-import { Lock, Menu, Plus } from 'lucide-react';
+import { ArrowLeft, Lock, Menu, Plus } from 'lucide-react';
 import { NAV_MODULES } from '@/config/nav';
 import { useAuth } from '@/components/AuthProvider';
 
@@ -15,6 +15,7 @@ const MobileDrawer = dynamic(
 
 interface AppShellProps {
   title: string;
+  backHref?: string;
   onAdd?: () => void;
   addLabel?: string;
   headerRight?: ReactNode;
@@ -23,6 +24,7 @@ interface AppShellProps {
 
 export function AppShell({
   title,
+  backHref,
   onAdd,
   addLabel = 'Add',
   headerRight,
@@ -127,6 +129,16 @@ export function AppShell({
               >
                 <Menu className="h-5 w-5" aria-hidden="true" />
               </button>
+
+              {backHref && (
+                <Link
+                  href={backHref}
+                  aria-label="Back"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-on-card transition hover:border-accent/50"
+                >
+                  <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              )}
 
               <h1 className="truncate text-lg font-semibold text-on-card md:text-xl">
                 {title}
