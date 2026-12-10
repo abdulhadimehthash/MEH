@@ -474,10 +474,23 @@ function EnvironmentProjectContent() {
     });
   };
 
-  const handleCopy = async (value: string) => {
-    const ok = await copyWithFallback(value);
+  const handleCopyLine = async (key: string, value: string) => {
+    const ok = await copyWithFallback(`${key}=${value}`);
     if (ok) {
       showToast('Copied', { variant: 'success' });
+    } else {
+      showToast('Could not copy to clipboard', { variant: 'error' });
+    }
+  };
+
+  const handleCopyAll = async () => {
+    if (savedVars.length === 0) return;
+    const payload = savedVars.map((v) => `${v.key}=${v.value}`).join('\n');
+    const ok = await copyWithFallback(payload);
+    if (ok) {
+      showToast(`Copied ${savedVars.length} variables`, {
+        variant: 'success',
+      });
     } else {
       showToast('Could not copy to clipboard', { variant: 'error' });
     }
@@ -498,15 +511,27 @@ function EnvironmentProjectContent() {
           </div>
 
           {!isEditing ? (
-            <button
-              type="button"
-              disabled={loading || Boolean(errorMsg)}
-              onClick={() => enterEditMode(savedVars.length === 0)}
-              className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
-            >
-              <Pencil className="h-4 w-4" aria-hidden="true" />
-              <span>Edit</span>
-            </button>
+            <div className="flex w-full flex-col items-end gap-2 sm:w-auto">
+              <button
+                type="button"
+                disabled={loading || Boolean(errorMsg)}
+                onClick={() => enterEditMode(savedVars.length === 0)}
+                className="inline-flex shrink-0 items-center gap-2 rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-on-lime transition hover:bg-accent-hover disabled:opacity-40"
+              >
+                <Pencil className="h-4 w-4" aria-hidden="true" />
+                <span>Edit</span>
+              </button>
+              {!loading && !errorMsg && savedVars.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAll()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-2 text-sm font-semibold text-accent transition hover:border-accent/50 sm:w-auto"
+                >
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                  <span>Copy all</span>
+                </button>
+              )}
+            </div>
           ) : (
             <div className="flex shrink-0 items-center gap-2">
               <button
@@ -615,8 +640,8 @@ function EnvironmentProjectContent() {
                             <div className="flex shrink-0 items-center gap-1.5">
                               <button
                                 type="button"
-                                onClick={() => void handleCopy(item.value)}
-                                aria-label={`Copy value for ${item.key}`}
+                                onClick={() => void handleCopyLine(item.key, item.value)}
+                                aria-label={`Copy ${item.key}=value`}
                                 className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
                               >
                                 <Copy className="h-4 w-4" aria-hidden="true" />
@@ -724,8 +749,8 @@ function EnvironmentProjectContent() {
                             <button
                               type="button"
                               disabled={saving}
-                              onClick={() => void handleCopy(row.value)}
-                              aria-label={`Copy value for ${row.key || idx + 1}`}
+                              onClick={() => void handleCopyLine(row.key, row.value)}
+                              aria-label={`Copy ${row.key || idx + 1}=value`}
                               className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50 disabled:opacity-40 sm:h-[46px] sm:w-10"
                             >
                               <Copy className="h-4 w-4" aria-hidden="true" />
