@@ -31,7 +31,6 @@ import {
 import { getSupabaseClient } from '@/lib/supabase';
 
 const MASKED_VALUE = '••••••••••••'; // Fixed 12 dots
-const MAX_PROJECT_NAME = 60;
 
 interface DraftRow {
   localId: string;
@@ -165,8 +164,6 @@ function EnvironmentProjectContent() {
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set());
 
   const [isEditing, setIsEditing] = useState(false);
-  const [projectNameDraft, setProjectNameDraft] = useState('');
-  const [projectNameError, setProjectNameError] = useState<string | null>(null);
   const [draftRows, setDraftRows] = useState<DraftRow[]>([]);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
@@ -252,14 +249,13 @@ function EnvironmentProjectContent() {
 
   const hasUnsavedChanges = useMemo(() => {
     if (!isEditing) return false;
-    if (projectNameDraft !== projectName) return true;
     if (draftRows.length !== savedVars.length) return true;
     return draftRows.some((row, idx) => {
       const orig = savedVars[idx];
       if (!orig) return true;
       return row.key !== orig.key || row.value !== orig.value;
     });
-  }, [isEditing, projectNameDraft, projectName, draftRows, savedVars]);
+  }, [isEditing, draftRows, savedVars]);
 
   // Warn on browser reload/close or internal link navigation when dirty
   useEffect(() => {
@@ -294,13 +290,13 @@ function EnvironmentProjectContent() {
   }, [hasUnsavedChanges]);
 
   const enterEditMode = (addBlankIfEmpty = false) => {
-    setRevealedIds(new Set());
-    setProjectNameDraft(projectName);
-    setProjectNameError(null);
     setRowErrors({});
     if (savedVars.length === 0 && addBlankIfEmpty) {
-      setDraftRows([{ localId: crypto.randomUUID(), key: '', value: '' }]);
+      const newId = crypto.randomUUID();
+      setDraftRows([{ localId: newId, key: '', value: '' }]);
+      setRevealedIds(new Set([newId]));
     } else {
+      setRevealedIds(new Set());
       setDraftRows(
         savedVars.map((v) => ({
           localId: v.id,
@@ -317,14 +313,21 @@ function EnvironmentProjectContent() {
     setIsEditing(false);
     setDraftRows([]);
     setRowErrors({});
-    setProjectNameError(null);
+    setRevealedIds(new Set());
   };
 
   const handleAddRow = () => {
+    const newId = crypto.randomUUID();
     setDraftRows((prev) => [
       ...prev,
-      { localId: crypto.randomUUID(), key: '', value: '' },
+      { localId: newId, key: '', value: '' },
     ]);
+    // New rows start revealed so user can type straight away
+    setRevealedIds((prev) => {
+      const next = new Set(prev);
+      next.add(newId);
+      return next;
+    });
   };
 
   const handleRemoveRow = (localId: string) => {
@@ -333,6 +336,12 @@ function EnvironmentProjectContent() {
       if (!prev[localId]) return prev;
       const next = { ...prev };
       delete next[localId];
+      return next;
+    });
+    setRevealedIds((prev) => {
+      if (!prev.has(localId)) return prev;
+      const next = new Set(prev);
+      next.delete(localId);
       return next;
     });
   };
@@ -357,18 +366,6 @@ function EnvironmentProjectContent() {
 
   const handleSave = async () => {
     if (!user || !projectId) return;
-
-    const trimmedProjectName = projectNameDraft.trim();
-    if (!trimmedProjectName) {
-      setProjectNameError('Project name is required');
-      return;
-    }
-    if (trimmedProjectName.length > MAX_PROJECT_NAME) {
-      setProjectNameError(
-        `Project name must be ${MAX_PROJECT_NAME} characters or fewer`
-      );
-      return;
-    }
 
     // Validate: trim ONLY key, never alter value
     const errors: Record<string, string> = {};
@@ -395,15 +392,6 @@ function EnvironmentProjectContent() {
     setSaving(true);
     try {
       const supabase = getSupabaseClient();
-
-      if (trimmedProjectName !== projectName) {
-        const { error: renameError } = await supabase
-          .from('env_projects')
-          .update({ name: trimmedProjectName })
-          .eq('id', projectId);
-
-        if (renameError) throw new Error(renameError.message);
-      }
 
       const keptIds = new Set(
         draftRows.map((r) => r.id).filter((id): id is string => Boolean(id))
@@ -447,26 +435,13 @@ function EnvironmentProjectContent() {
         if (upsertError) throw new Error(upsertError.message);
       }
 
-      setProjectName(trimmedProjectName);
       setSavedVars(normalizedRows);
       writeProjectVarsCache(projectId, normalizedRows);
-
-      const projects = readCache<CachedEnvProject[]>('envProjects');
-      if (projects) {
-        writeCache(
-          'envProjects',
-          projects.map((p) =>
-            p.id === projectId
-              ? { ...p, name: trimmedProjectName, varCount: normalizedRows.length }
-              : p
-          )
-        );
-      }
 
       setIsEditing(false);
       setDraftRows([]);
       setRowErrors({});
-      setProjectNameError(null);
+      setRevealedIds(new Set());
       showToast('Saved', { variant: 'success' });
     } catch (err) {
       showToast(
@@ -486,6 +461,15 @@ function EnvironmentProjectContent() {
       } else {
         next.add(id);
       }
+      return next;
+    });
+  };
+
+  const revealRow = (id: string) => {
+    setRevealedIds((prev) => {
+      if (prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.add(id);
       return next;
     });
   };
@@ -596,164 +580,93 @@ function EnvironmentProjectContent() {
                 </button>
               </div>
             ) : (
-              <>
-                {/* Desktop table-style list */}
-                <div className="hidden md:block">
-                  <div className="mb-2.5 grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted">
-                    <span>KEY</span>
-                    <span>VALUE</span>
-                    <span className="sr-only">Actions</span>
-                  </div>
-                  <div className="space-y-2.5">
-                    {savedVars.map((item) => {
-                      const revealed = revealedIds.has(item.id);
-                      return (
-                        <div
-                          key={item.id}
-                          className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] items-start gap-3"
-                        >
-                          <div className="min-w-0 break-all rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-sm text-on-card">
-                            {item.key}
-                          </div>
-
-                          <div className="min-h-[42px] min-w-0 whitespace-pre-wrap break-all rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-sm text-on-card">
-                            {revealed ? item.value : MASKED_VALUE}
-                          </div>
-
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => void handleCopy(item.value)}
-                              aria-label={`Copy value for ${item.key}`}
-                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                            >
-                              <Copy className="h-4 w-4" aria-hidden="true" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleReveal(item.id)}
-                              aria-label={
-                                revealed
-                                  ? `Hide value for ${item.key}`
-                                  : `Show value for ${item.key}`
-                              }
-                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                            >
-                              {revealed ? (
-                                <EyeOff className="h-4 w-4" aria-hidden="true" />
-                              ) : (
-                                <Eye className="h-4 w-4" aria-hidden="true" />
-                              )}
-                            </button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
+              /* VIEW MODE: unified responsive row layout */
+              <div>
+                <div className="mb-2.5 hidden grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_88px] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted sm:grid">
+                  <span>KEY</span>
+                  <span>VALUE</span>
+                  <span className="sr-only">Actions</span>
                 </div>
 
-                {/* Mobile card list */}
-                <div className="space-y-3 md:hidden">
+                <div className="space-y-3 sm:space-y-2.5">
                   {savedVars.map((item) => {
                     const revealed = revealedIds.has(item.id);
                     return (
                       <div
                         key={item.id}
-                        className="space-y-2 rounded-xl border border-card-border bg-card-hover p-3.5"
+                        className="rounded-xl border border-card-border bg-card-hover p-3 sm:border-0 sm:bg-transparent sm:p-0"
                       >
-                        <div className="break-all rounded-xl border border-card-border bg-raised px-3 py-2 font-mono text-sm font-medium text-on-card">
-                          {item.key}
-                        </div>
-
-                        <div className="flex items-start gap-2">
-                          <div className="min-h-[44px] min-w-0 flex-1 whitespace-pre-wrap break-all rounded-xl border border-card-border bg-raised px-3 py-2.5 font-mono text-sm text-on-card">
-                            {revealed ? item.value : MASKED_VALUE}
+                        <div className="grid grid-cols-1 items-start gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] sm:gap-3">
+                          <div className="min-w-0 break-all rounded-xl border border-card-border bg-raised px-3.5 py-2.5 font-mono text-sm text-on-card">
+                            {item.key}
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => void handleCopy(item.value)}
-                            aria-label={`Copy value for ${item.key}`}
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                          >
-                            <Copy className="h-4 w-4" aria-hidden="true" />
-                          </button>
+                          <div className="flex items-start gap-2 sm:contents">
+                            <div
+                              className={`min-h-[42px] min-w-0 flex-1 rounded-xl border border-card-border bg-raised px-3 py-2.5 font-mono text-sm text-on-card sm:px-3.5 ${
+                                revealed
+                                  ? 'whitespace-pre-wrap break-all'
+                                  : 'whitespace-nowrap tracking-tight sm:tracking-normal'
+                              }`}
+                            >
+                              {revealed ? item.value : MASKED_VALUE}
+                            </div>
 
-                          <button
-                            type="button"
-                            onClick={() => toggleReveal(item.id)}
-                            aria-label={
-                              revealed
-                                ? `Hide value for ${item.key}`
-                                : `Show value for ${item.key}`
-                            }
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
-                          >
-                            {revealed ? (
-                              <EyeOff className="h-4 w-4" aria-hidden="true" />
-                            ) : (
-                              <Eye className="h-4 w-4" aria-hidden="true" />
-                            )}
-                          </button>
+                            <div className="flex shrink-0 items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleCopy(item.value)}
+                                aria-label={`Copy value for ${item.key}`}
+                                className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
+                              >
+                                <Copy className="h-4 w-4" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleReveal(item.id)}
+                                aria-label={
+                                  revealed
+                                    ? `Hide value for ${item.key}`
+                                    : `Show value for ${item.key}`
+                                }
+                                className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50"
+                              >
+                                {revealed ? (
+                                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                                ) : (
+                                  <Eye className="h-4 w-4" aria-hidden="true" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              </>
+              </div>
             )
           ) : (
-            /* EDIT MODE */
-            <div className="space-y-5">
-              {/* Project rename input */}
-              <div>
-                <label
-                  htmlFor="edit-project-name"
-                  className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-muted"
-                >
-                  Project name
-                </label>
-                <input
-                  id="edit-project-name"
-                  type="text"
-                  maxLength={MAX_PROJECT_NAME}
-                  disabled={saving}
-                  value={projectNameDraft}
-                  onChange={(e) => {
-                    setProjectNameDraft(e.target.value);
-                    setProjectNameError(null);
-                  }}
-                  aria-label="Project name"
-                  className={`w-full rounded-xl border bg-raised px-3.5 py-2.5 text-base font-medium text-on-card placeholder:text-muted focus:outline-none disabled:opacity-50 ${
-                    projectNameError
-                      ? 'border-danger focus:border-danger'
-                      : 'border-card-border focus:border-accent'
-                  }`}
-                />
-                {projectNameError && (
-                  <p role="alert" className="mt-1 text-xs text-danger">
-                    {projectNameError}
-                  </p>
-                )}
-              </div>
-
+            /* EDIT MODE: KEY | VALUE | [copy] [eye] [trash] */
+            <div className="space-y-4">
               {draftRows.length > 0 && (
-                <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted md:grid">
+                <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_136px] gap-3 px-1 text-xs font-semibold uppercase tracking-wider text-muted sm:grid">
                   <span>KEY</span>
                   <span>VALUE</span>
-                  <span className="w-10" aria-hidden="true" />
+                  <span className="sr-only">Actions</span>
                 </div>
               )}
 
               <div className="space-y-3">
                 {draftRows.map((row, idx) => {
                   const rowError = rowErrors[row.localId];
+                  const revealed = revealedIds.has(row.localId);
                   return (
                     <div
                       key={row.localId}
-                      className="rounded-xl border border-card-border bg-card-hover p-3 md:border-0 md:bg-transparent md:p-0"
+                      className="rounded-xl border border-card-border bg-card-hover p-3 sm:border-0 sm:bg-transparent sm:p-0"
                     >
-                      <div className="grid grid-cols-1 items-start gap-2.5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] md:gap-3">
+                      <div className="grid grid-cols-1 items-start gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)_auto] sm:gap-3">
                         <div className="min-w-0">
                           <input
                             type="text"
@@ -782,28 +695,70 @@ function EnvironmentProjectContent() {
                           )}
                         </div>
 
-                        <div className="flex items-start gap-2 md:contents">
+                        <div className="flex items-start gap-2 sm:contents">
                           <div className="min-w-0 flex-1">
-                            <AutoGrowTextarea
-                              value={row.value}
-                              disabled={saving}
-                              onChange={(val) =>
-                                handleUpdateValue(row.localId, val)
-                              }
-                              ariaLabel={`Value ${idx + 1}`}
-                              placeholder="value"
-                            />
+                            {revealed ? (
+                              <AutoGrowTextarea
+                                value={row.value}
+                                disabled={saving}
+                                onChange={(val) =>
+                                  handleUpdateValue(row.localId, val)
+                                }
+                                ariaLabel={`Value ${idx + 1}`}
+                                placeholder="value"
+                              />
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => revealRow(row.localId)}
+                                aria-label={`Reveal value for ${row.key || idx + 1} to edit`}
+                                className="min-h-[46px] w-full whitespace-nowrap rounded-xl border border-card-border bg-raised px-3 py-2.5 text-left font-mono text-sm tracking-tight text-on-card transition hover:border-accent/50 disabled:opacity-50 sm:px-3.5 sm:text-base sm:tracking-normal"
+                              >
+                                {MASKED_VALUE}
+                              </button>
+                            )}
                           </div>
 
-                          <button
-                            type="button"
-                            disabled={saving}
-                            onClick={() => handleRemoveRow(row.localId)}
-                            aria-label={`Delete variable ${row.key || idx + 1}`}
-                            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-card-border bg-raised text-muted transition hover:border-danger/50 hover:text-danger disabled:opacity-40 md:h-[46px] md:w-[46px]"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden="true" />
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleCopy(row.value)}
+                              aria-label={`Copy value for ${row.key || idx + 1}`}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50 disabled:opacity-40 sm:h-[46px] sm:w-10"
+                            >
+                              <Copy className="h-4 w-4" aria-hidden="true" />
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => toggleReveal(row.localId)}
+                              aria-label={
+                                revealed
+                                  ? `Hide value for ${row.key || idx + 1}`
+                                  : `Show value for ${row.key || idx + 1}`
+                              }
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-accent transition hover:border-accent/50 disabled:opacity-40 sm:h-[46px] sm:w-10"
+                            >
+                              {revealed ? (
+                                <EyeOff className="h-4 w-4" aria-hidden="true" />
+                              ) : (
+                                <Eye className="h-4 w-4" aria-hidden="true" />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => handleRemoveRow(row.localId)}
+                              aria-label={`Delete variable ${row.key || idx + 1}`}
+                              className="flex h-10 w-10 items-center justify-center rounded-xl border border-card-border bg-raised text-muted transition hover:border-danger/50 hover:text-danger disabled:opacity-40 sm:h-[46px] sm:w-10"
+                            >
+                              <Trash2 className="h-4 w-4" aria-hidden="true" />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -815,14 +770,14 @@ function EnvironmentProjectContent() {
                 type="button"
                 disabled={saving}
                 onClick={handleAddRow}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 md:w-auto"
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 sm:w-auto"
               >
                 <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
                 <span>Add variable</span>
               </button>
 
               {/* Sticky Save / Cancel bar on mobile */}
-              <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 rounded-2xl border border-card-border bg-card/95 p-3 shadow-2xl backdrop-blur md:hidden">
+              <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 rounded-2xl border border-card-border bg-card/95 p-3 shadow-2xl backdrop-blur sm:hidden">
                 <button
                   type="button"
                   disabled={saving}
