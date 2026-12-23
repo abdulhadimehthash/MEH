@@ -1,5 +1,6 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Suspense,
@@ -11,6 +12,8 @@ import {
 } from 'react';
 import {
   Braces,
+  ChevronDown,
+  ClipboardPaste,
   Copy,
   Eye,
   EyeOff,
@@ -20,6 +23,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
+import type { ParsedEnvEntry } from '@/components/AddFromCopyModal';
 import { useAuth } from '@/components/AuthProvider';
 import { useToast } from '@/components/ToastProvider';
 import {
@@ -29,6 +33,11 @@ import {
   type CachedEnvVar,
 } from '@/lib/cache';
 import { getSupabaseClient } from '@/lib/supabase';
+
+const AddFromCopyModal = dynamic(
+  () => import('@/components/AddFromCopyModal').then((m) => m.AddFromCopyModal),
+  { ssr: false }
+);
 
 const MASKED_VALUE = '••••••••••••'; // Fixed 12 dots
 
@@ -167,6 +176,9 @@ function EnvironmentProjectContent() {
   const [draftRows, setDraftRows] = useState<DraftRow[]>([]);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
 
   const loadProjectData = useCallback(async () => {
     if (!session) return;
@@ -289,7 +301,35 @@ function EnvironmentProjectContent() {
     };
   }, [hasUnsavedChanges]);
 
+  // Close Export dropdown on outside click or Escape
+  useEffect(() => {
+    if (!exportOpen) return;
+
+    const handlePointerDown = (e: PointerEvent) => {
+      if (
+        exportMenuRef.current &&
+        !exportMenuRef.current.contains(e.target as Node)
+      ) {
+        setExportOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setExportOpen(false);
+      }
+    };
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [exportOpen]);
+
   const enterEditMode = (addBlankIfEmpty = false) => {
+    setExportOpen(false);
     setRowErrors({});
     if (savedVars.length === 0 && addBlankIfEmpty) {
       const newId = crypto.randomUUID();
@@ -483,7 +523,8 @@ function EnvironmentProjectContent() {
     }
   };
 
-  const handleCopyAll = async () => {
+  const handleCopyEnvVars = async () => {
+    setExportOpen(false);
     if (savedVars.length === 0) return;
     const payload = savedVars.map((v) => `${v.key}=${v.value}`).join('\n');
     const ok = await copyWithFallback(payload);
@@ -493,6 +534,84 @@ function EnvironmentProjectContent() {
       });
     } else {
       showToast('Could not copy to clipboard', { variant: 'error' });
+    }
+  };
+
+  const existingDraftKeys = useMemo(
+    () =>
+      new Set(
+        draftRows.map((r) => r.key.trim()).filter((k) => k.length > 0)
+      ),
+    [draftRows]
+  );
+
+  const handleImportFromCopy = (
+    entries: ParsedEnvEntry[],
+    duplicateStrategy: 'update' | 'skip'
+  ) => {
+    const entryMap = new Map(entries.map((e) => [e.key, e.value]));
+    const updatedLocalIds: string[] = [];
+    let updatedCount = 0;
+    let addedCount = 0;
+
+    const nextRows = draftRows.map((row) => {
+      const k = row.key.trim();
+      if (k && entryMap.has(k)) {
+        if (duplicateStrategy === 'update') {
+          updatedCount++;
+          updatedLocalIds.push(row.localId);
+          return { ...row, value: entryMap.get(k)! };
+        }
+      }
+      return row;
+    });
+
+    const existingSet = new Set(
+      draftRows.map((r) => r.key.trim()).filter(Boolean)
+    );
+
+    for (const entry of entries) {
+      if (!existingSet.has(entry.key)) {
+        addedCount++;
+        nextRows.push({
+          localId: crypto.randomUUID(),
+          key: entry.key,
+          value: entry.value,
+        });
+        existingSet.add(entry.key);
+      }
+    }
+
+    setDraftRows(nextRows);
+
+    if (updatedLocalIds.length > 0) {
+      setRevealedIds((prev) => {
+        const next = new Set(prev);
+        updatedLocalIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      setRowErrors((prev) => {
+        const next = { ...prev };
+        updatedLocalIds.forEach((id) => delete next[id]);
+        return next;
+      });
+    }
+
+    if (addedCount > 0 && updatedCount > 0) {
+      showToast(
+        `Added ${addedCount} ${addedCount === 1 ? 'variable' : 'variables'}, Updated ${updatedCount}`,
+        { variant: 'success' }
+      );
+    } else if (updatedCount > 0) {
+      showToast(
+        `Updated ${updatedCount} ${updatedCount === 1 ? 'variable' : 'variables'}`,
+        { variant: 'success' }
+      );
+    } else if (addedCount > 0) {
+      showToast(
+        `Added ${addedCount} ${addedCount === 1 ? 'variable' : 'variables'}`,
+        { variant: 'success' }
+      );
     }
   };
 
@@ -511,7 +630,48 @@ function EnvironmentProjectContent() {
           </div>
 
           {!isEditing ? (
-            <div className="flex w-full flex-col items-end gap-2 sm:w-auto">
+            <div className="flex w-full items-center justify-end gap-2 sm:w-auto">
+              {!loading && !errorMsg && savedVars.length > 0 && (
+                <div ref={exportMenuRef} className="relative">
+                  <button
+                    type="button"
+                    aria-haspopup="menu"
+                    aria-expanded={exportOpen}
+                    onClick={() => setExportOpen((prev) => !prev)}
+                    className="inline-flex shrink-0 items-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-2 text-sm font-semibold text-accent transition hover:border-accent/50"
+                  >
+                    <span>Export</span>
+                    <ChevronDown
+                      className={`h-4 w-4 transition-transform ${
+                        exportOpen ? 'rotate-180' : ''
+                      }`}
+                      aria-hidden="true"
+                    />
+                  </button>
+
+                  {exportOpen && (
+                    <div
+                      role="menu"
+                      aria-label="Export options"
+                      className="absolute right-0 z-30 mt-2 w-48 rounded-xl border border-card-border bg-card p-1.5 shadow-2xl"
+                    >
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleCopyEnvVars()}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-3 py-2.5 text-left text-sm font-medium text-on-card transition hover:bg-raised"
+                      >
+                        <Copy
+                          className="h-4 w-4 shrink-0 text-accent"
+                          aria-hidden="true"
+                        />
+                        <span>Copy env vars</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <button
                 type="button"
                 disabled={loading || Boolean(errorMsg)}
@@ -521,16 +681,6 @@ function EnvironmentProjectContent() {
                 <Pencil className="h-4 w-4" aria-hidden="true" />
                 <span>Edit</span>
               </button>
-              {!loading && !errorMsg && savedVars.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => void handleCopyAll()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-2 text-sm font-semibold text-accent transition hover:border-accent/50 sm:w-auto"
-                >
-                  <Copy className="h-4 w-4" aria-hidden="true" />
-                  <span>Copy all</span>
-                </button>
-              )}
             </div>
           ) : (
             <div className="flex shrink-0 items-center gap-2">
@@ -791,15 +941,30 @@ function EnvironmentProjectContent() {
                 })}
               </div>
 
-              <button
-                type="button"
-                disabled={saving}
-                onClick={handleAddRow}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 sm:w-auto"
-              >
-                <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
-                <span>Add variable</span>
-              </button>
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={handleAddRow}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 sm:w-auto"
+                >
+                  <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+                  <span>Add variable</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setImportOpen(true)}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-card-border bg-raised px-4 py-3 text-sm font-semibold text-on-card transition hover:border-accent/50 disabled:opacity-40 sm:w-auto"
+                >
+                  <ClipboardPaste
+                    className="h-4 w-4 text-accent"
+                    aria-hidden="true"
+                  />
+                  <span>Add from Copy</span>
+                </button>
+              </div>
 
               {/* Sticky Save / Cancel bar on mobile */}
               <div className="sticky bottom-[max(0.75rem,env(safe-area-inset-bottom,0px))] z-20 flex items-center gap-2 rounded-2xl border border-card-border bg-card/95 p-3 shadow-2xl backdrop-blur sm:hidden">
@@ -824,6 +989,15 @@ function EnvironmentProjectContent() {
           )}
         </div>
       </section>
+
+      {importOpen && (
+        <AddFromCopyModal
+          open={importOpen}
+          existingKeys={existingDraftKeys}
+          onClose={() => setImportOpen(false)}
+          onImport={handleImportFromCopy}
+        />
+      )}
     </AppShell>
   );
 }
